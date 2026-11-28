@@ -31,4 +31,5 @@ One file per lesson: `YYYY-MM-DD-<slug>.md`
 
 Newest first.
 
+- [2026-11-29 — Recompute critic verdicts](2026-11-29-recompute-critic-verdicts.md)
 - [2026-11-27 — Own pipeline instead of SDD](2026-11-27-own-pipeline-over-sdd.md)

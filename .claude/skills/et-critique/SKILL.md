@@ -32,6 +32,10 @@ For each finding: **accept** → change `spec.md`; **reject** → one-line reaso
 critical finding about double sale, double check-in, money or security without asking the user.
 A forced hard-to-reverse decision → write an ADR (`docs/adr/README.md`).
 
+Recompute each critic's verdict from its finding severities (`blocking` = ≥1 critical or ≥2
+major). If the label disagrees, use the recomputed verdict and note the mismatch in
+`critique.md`.
+
 Critics that contradict each other → do not pick; put it under Conflicts for the user.
 
 Any `blocking` verdict → re-run **both** critics on the fixed spec (step 1). At most **2
