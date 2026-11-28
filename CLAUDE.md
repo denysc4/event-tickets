@@ -33,10 +33,25 @@ the host** — the host has macOS system Ruby 2.6, which breaks silently or inst
 When you need an operation `bin/et` lacks, add a subcommand to it instead of typing a raw
 `docker compose …` command.
 
-<!-- Filled in roadmap step 1 (skeleton), when bin/et and docker-compose.yml exist. -->
-_Not available yet — created in roadmap step 1._ Planned: `bin/et up | down | setup | rails … |
-rspec … | rubocop … | brakeman | console | bash | check` (`check` = rubocop → brakeman →
-bundler-audit → full rspec, stops at the first failure).
+Details: [ADR 0001](docs/adr/0001-docker-everywhere-via-bin-et.md).
+
+| Command | Does |
+|---|---|
+| `bin/et help` | List the subcommands |
+| `bin/et setup` | Install gems, prepare the development and test DBs. Idempotent — **run it after pulling `Gemfile` changes** |
+| `bin/et up` / `bin/et down` | Start db, web (`http://localhost:3000`) and the css watcher, wait until healthy / stop everything |
+| `bin/et logs` | Follow the logs of the running services |
+| `bin/et rails …` | `bin/rails` in the web container (`bin/et rails runner '…'`, generators, migrations) |
+| `bin/et rspec …` | RSpec with `RAILS_ENV=test`; a focused run has no coverage gate unless `CI` is set |
+| `bin/et rubocop …` / `bin/et brakeman` | Lint / security scan |
+| `bin/et console` / `bin/et bash` | Rails console / shell in the web container |
+| `bin/et bundle …` | Bundler (`bin/et bundle add <gem>`); gems land in the `bundle` volume, no rebuild |
+| `bin/et build` | Rebuild the dev image — only after a `Dockerfile.dev` change or a Ruby/OS-package bump |
+| `bin/et check` | rubocop → brakeman → bundler-audit → full rspec with the 90% coverage gate; stops at the first failure |
+
+`RAILS_ENV` and `CI` are forwarded from the host; `rspec` and `check` always use test. One-off
+commands start `db` and leave it running until `bin/et down`. `check` needs network (Brakeman
+`--ensure-latest`, bundler-audit `--update`).
 
 ## Workflow
 

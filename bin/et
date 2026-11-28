@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# bin/et — the only way to run the app, its tools and CI (ADR 0001). Everything runs in Docker;
+# nothing needs Ruby on the host. Plain bash 3.2 (macOS /bin/bash): no mapfile, no assoc arrays.
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+Usage: bin/et <command> [args]
+
+Commands:
+  help              Show this help
+  build             Rebuild the dev image (after a Dockerfile.dev change or a Ruby bump)
+  setup             Install gems, prepare the development and test databases (idempotent)
+  up                Start db, web (http://localhost:3000) and the css watcher; wait until healthy
+  down [args]       Stop and remove the containers (args go to docker compose down)
+  logs [service]    Follow the logs of the running services
+  rails <args>      Run bin/rails in the web container
+  rspec [args]      Run RSpec (RAILS_ENV=test)
+  rubocop [args]    Run RuboCop
+  brakeman [args]   Run Brakeman
+  console           Open a Rails console
+  bash              Open a shell in the web container
+  bundle <args>     Run Bundler (gems go to the bundle volume, no rebuild needed)
+  check             rubocop, brakeman, bundler-audit, full rspec; stops at the first failure
+
+RAILS_ENV and CI are forwarded from the host when set; rspec and check always use test.
+Run bin/et setup after pulling Gemfile changes.
+EOF
+}
+
+cmd=${1:-}
+case "$cmd" in
+  help) usage; exit 0 ;;
+  build | setup | up | down | logs | rails | rspec | rubocop | brakeman | console | bash | bundle | check) shift ;;
+  "") usage >&2; exit 1 ;;
+  *) printf 'bin/et: unknown command: %s\n\n' "$cmd" >&2; usage >&2; exit 1 ;;
+esac
+
+if ! docker info >/dev/null 2>&1; then
+  echo "Docker is not running" >&2
+  exit 1
+fi
+
+cd "$(dirname "$0")/.."
+
+case "$cmd" in
+  rspec) RAILS_ENV=test ;;
+  check) RAILS_ENV=test CI=true ;;
+esac
+
+# -T unless both stdin and stdout are terminals, so CI and `bin/et check | tee log` get clean output.
+RUN_FLAGS=(--rm)
+if ! { [ -t 0 ] && [ -t 1 ]; }; then RUN_FLAGS+=(-T); fi
+ENV_FLAGS=()
+if [ -n "${RAILS_ENV:-}" ]; then ENV_FLAGS+=(-e "RAILS_ENV=$RAILS_ENV"); fi
+if [ -n "${CI:-}" ]; then ENV_FLAGS+=(-e "CI=$CI"); fi
+
+# in_web cmd… — run a one-off web container (starts db as a dependency; `down` stops it).
+# ${a[@]+"${a[@]}"}: bash 3.2 treats an empty array as unbound under `set -u`.
+in_web() { exec docker compose run "${RUN_FLAGS[@]}" ${ENV_FLAGS[@]+"${ENV_FLAGS[@]}"} web "$@"; }
+
+case "$cmd" in
+  build) exec docker compose build "$@" ;;
+  setup)
+    # Explicit chain instead of bin/setup, which also clears logs and starts a server.
+    in_web bash -c 'set -e
+      bundle check >/dev/null || bundle install
+      RAILS_ENV=development bin/rails db:prepare
+      RAILS_ENV=test bin/rails db:prepare' ;;
+  up) exec docker compose up -d --wait --wait-timeout 120 "$@" ;;
+  down) exec docker compose down "$@" ;;
+  logs) exec docker compose logs -f "$@" ;;
+  rails) in_web bin/rails "$@" ;;
+  rspec) in_web bundle exec rspec "$@" ;;
+  rubocop) in_web bin/rubocop "$@" ;;
+  brakeman) in_web bin/brakeman --no-pager "$@" ;;
+  console) in_web bin/rails console "$@" ;;
+  bash) in_web bash "$@" ;;
+  bundle) in_web bundle "$@" ;;
+  check)
+    echo "bin/et check: not implemented yet (roadmap step 1, task T5)" >&2
+    exit 1 ;;
+esac

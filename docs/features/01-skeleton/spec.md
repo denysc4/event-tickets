@@ -218,7 +218,7 @@ Order: T1 → T2 → T3 → T4 → T5 → T6 → T7 → T8 → T9 (each needs th
   `docker-compose.yml` (`x-app` anchor; `db` with `POSTGRES_PASSWORD`, `web` on
   `127.0.0.1:3000`, `css`, all with healthchecks; volumes `pgdata`, `bundle`);
   `config/database.yml` reads `DB_HOST`/`DB_USER`/`DB_PASSWORD` — AC-1, AC-3
-- [ ] T3 `bin/et` with all subcommands from the Approach (except `check`'s body, T5), usage
+- [x] T3 `bin/et` with all subcommands from the Approach (except `check`'s body, T5), usage
   before the Docker check, TTY detection on stdin and stdout, `RAILS_ENV` precedence, exit codes;
   fill the Commands section of `CLAUDE.md` from `bin/et help` (plus "run `bin/et setup` after
   pulling `Gemfile` changes"); write a lesson in `docs/lessons/` for the new `bin/et` and its
