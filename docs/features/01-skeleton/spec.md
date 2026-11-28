@@ -4,7 +4,7 @@
 gets a running Rails 8.1 app on Postgres 17 with RSpec, RuboCop, Brakeman, bundler-audit and a
 CI that runs the same checks — with no Ruby on the host.
 **Roadmap step:** [1 — Skeleton](../../roadmap.md)
-**Status:** draft (revision requested in `/et-code`, 2026-11-29 — see Open questions)
+**Status:** draft (revision 2, 2026-11-29: SimpleCov paths, free port for `bin/et up`)
 **Mode:** light (smoke checks instead of feature tests, see [pipeline.md](../../pipeline.md#light-mode-roadmap-step-1-only))
 **ADR:** [0001 — Develop and run CI inside Docker through `bin/et`](../../adr/0001-docker-everywhere-via-bin-et.md)
 
@@ -29,19 +29,35 @@ the compose project name `event-tickets`.
   exits 0 and prints to stdout, the other two exit 1 and print to stderr. When the Docker daemon
   is unreachable (simulated with `DOCKER_HOST=unix:///nonexistent`), every other subcommand
   (e.g. `bin/et rspec`) exits 1 with `Docker is not running` on stderr and no compose output.
-- **AC-3 Up / down.** Given a fresh state after `bin/et setup`, when `bin/et up` runs, it returns
-  only after both `web` and `css` are healthy, and then `curl -fsS http://localhost:3000/up`
-  returns 200 and `app/assets/builds/tailwind.css` exists and is non-empty (built by the `css`
-  watcher — `setup` does not build CSS, so the file can come only from the watcher). After
-  `bin/et down` no `event-tickets` container is running and the `curl` fails. *Error cases:*
-  with `nc -l 127.0.0.1 3000` holding the port, `bin/et up` exits non-zero; with the `css`
-  command temporarily replaced by `["sleep", "infinity"]`, `bin/et up` exits non-zero after
-  ~120 s (reverted afterwards).
+- **AC-3 Up / down.** Given a fresh state after `bin/et setup` and `ET_PORT` unset, let `<P>` be
+  the lowest port in 3000–3009 on which nothing accepts a TCP connection at `127.0.0.1` (other
+  local projects may hold some). When `bin/et up` runs, it returns only after both `web` and
+  `css` are healthy and its last stdout line is `App: http://localhost:<P>`. Then
+  `curl -fsS http://localhost:<P>/up` returns 200, `web` publishes only `127.0.0.1:<P>`, and
+  `app/assets/builds/tailwind.css` exists and is non-empty (built by the `css` watcher —
+  `setup` does not build CSS, so the file can come only from the watcher). A second `bin/et up`
+  while the services run exits 0 and prints the same `<P>`. After `bin/et down` no
+  `event-tickets` container is running and the `curl` fails.
+  *Port cases* — a port is "held" by `nc -lk 127.0.0.1 <port>` (`-k`: a plain `nc -l` exits
+  after the first connection, which the probe itself makes):
+  - `<P>` held → `bin/et up` exits 0 and prints a port above `<P>`, which answers `/up` with 200;
+  - `ET_PORT=<P>` with `<P>` held → exits non-zero and the output names the failed port bind
+    (`address already in use` / `port is already allocated`);
+  - `ET_PORT=abc` → exits 1 with `ET_PORT must be a port number (1-65535)` on stderr, and no
+    `event-tickets` container is started;
+  - every port in 3000–3009 held (ports other programs already use count as held) → exits 1
+    with `No free port in 3000-3009` and `ET_PORT` named on stderr, and no `event-tickets`
+    container is started.
+
+  *Unhealthy case:* with the `css` command temporarily replaced by `["sleep", "infinity"]`,
+  `bin/et up` exits non-zero after waiting for health, at most the 120 s `--wait-timeout`
+  (reverted afterwards).
 - **AC-4 Check passes.** On the skeleton, `bin/et check` runs `rubocop` → `brakeman` →
   `bundler-audit` → full `rspec`, in that order, and exits 0. RSpec runs the three smoke examples
   (`spec/requests/health_spec.rb`: `GET /up` → 200; `spec/smoke/environment_spec.rb`: the test DB
   is Postgres 17, and `RUBY_VERSION` equals `.ruby-version`), SimpleCov enforces line coverage
-  ≥ 90% and writes `coverage/coverage.json`.
+  ≥ 90% and writes `coverage/coverage.json`, whose file keys are repo-relative (`app/…`, none
+  starting with `/`), so Codecov matches them to repo files without a path fix.
 - **AC-5 Check fails fast.** Each case is a temporary change, reverted after the check:
   - `def smoke_offense = 'single quotes'` in `app/helpers/application_helper.rb`
     (`Style/StringLiterals`, enforced by omakase) → `bin/et check` exits non-zero and its output
@@ -55,20 +71,23 @@ the compose project name `event-tickets`.
   push to `main`: builds the dev image with a layer cache, runs `bin/et setup` then
   `bin/et check`, then uploads `coverage/coverage.json` to Codecov. It is green on this
   feature's PR, and Codecov's page for the PR's head commit shows a report that lists files
-  under `app/` (proves the `/rails/` path mapping). The job's result is the exit code of
-  `bin/et check`: a failing check makes the job red (proved once, see T6).
+  under `app/` (proves Codecov reads simplecov 1.3's repo-relative paths; there is no
+  `codecov.yml`). The job's result is the exit code of `bin/et check`: a failing check makes the
+  job red (proved once, see T6).
 - **AC-7 README.** `README.md` has the project name, a one-paragraph pitch, a CI status badge
   (`https://github.com/denysc4/event-tickets/actions/workflows/ci.yml/badge.svg`) and a Codecov
   badge (`https://codecov.io/gh/denysc4/event-tickets/graph/badge.svg`), each linking to its
-  page; a Quickstart (requirement: Docker; `bin/et setup`, `bin/et up`, open
-  `http://localhost:3000`); and links to `docs/`. Checked after T6 (the repo exists): both badge
-  URLs return HTTP 200 with an SVG body. The badges show a real status only after the PR merges
-  to `main` — that is not part of this AC. *(Error case: n/a — static content.)*
+  page; a Quickstart (requirement: Docker; `bin/et setup`, `bin/et up`, open the URL it prints —
+  `http://localhost:3000` unless that port is taken); and links to `docs/`. Checked after T6 (the
+  repo exists): both badge URLs return HTTP 200 with an SVG body. The badges show a real status
+  only after the PR merges to `main` — that is not part of this AC. *(Error case: n/a — static
+  content.)*
 - **AC-8 Docs match reality.** The Commands section of `CLAUDE.md` lists exactly the subcommand
-  names `bin/et help` prints, says to run `bin/et setup` after pulling `Gemfile` changes, and no
-  longer says "Not available yet". `docs/project.md` says Ruby 4.0; its CI line says CI runs
-  `bin/et check` in Docker with Codecov (no "Postgres service container"); its Local run line
-  says `bin/et setup` / `bin/et up` (no `docker compose up` or `bin/setup`). ADR 0001 is
+  names `bin/et help` prints, says to run `bin/et setup` after pulling `Gemfile` changes,
+  mentions `ET_PORT` (the `up` port override), and no longer says "Not available yet".
+  `docs/project.md` says Ruby 4.0; its CI line says CI runs `bin/et check` in Docker with Codecov
+  (no "Postgres service container"); its Local run line says `bin/et setup` / `bin/et up` (no
+  `docker compose up` or `bin/setup`). ADR 0001 is
   `accepted`. *(Error case: n/a.)*
 
 ## Approach
@@ -80,7 +99,7 @@ the compose project name `event-tickets`.
   bootstrap command installs `'~> 8.1.0'`; installed in T1: **Ruby 4.0.10, Rails 8.1.4.1,
   Bundler 4.0.20** (`rails new` already listed `x86_64-linux(-gnu)` and `aarch64-linux-gnu` in
   `Gemfile.lock`, each with a `tailwindcss-ruby` platform gem, so no `--add-platform` was
-  needed). **Fallback:** if a required gem
+  needed); installed in T4: **rspec-rails 8.1.0, simplecov 1.3.2**. **Fallback:** if a required gem
   (`rspec-rails`, `simplecov`, `bundler-audit`, `tailwindcss-rails`, …) does not install or boot
   on Ruby 4.0, stop and ask the user — do not silently drop to Ruby 3.4.
 - **Bootstrap (one-off, the only raw `docker` command in this feature — `bin/et` does not exist
@@ -110,8 +129,10 @@ the compose project name `event-tickets`.
   - `web`: `<<: *app`, source bind-mounted at `/rails`, named volume `bundle:/usr/local/bundle`,
     env `DB_HOST=db DB_USER=postgres DB_PASSWORD=postgres`, command
     `["sh", "-c", "rm -f tmp/pids/server.pid && exec bin/rails server -b 0.0.0.0 -p 3000"]`
-    (exec form — a plain string is not run through a shell), port `127.0.0.1:3000:3000` (the dev
-    server shows full error pages, so it must not be reachable from the local network),
+    (exec form — a plain string is not run through a shell), port
+    `"127.0.0.1:${ET_PORT:-3000}:3000"` (loopback only: the dev server shows full error pages, so
+    it must not be reachable from the local network; the host port comes from `ET_PORT`, which
+    `bin/et up` sets — `run` publishes no ports and `down` ignores it),
     `depends_on: db (service_healthy)`, healthcheck `["CMD", "curl", "-fsS", "localhost:3000/up"]`
     (`interval: 2s`, `start_period: 20s`, `retries: 15`).
   - `css`: `<<: *app`, same mounts, command `["bin/rails", "tailwindcss:watch[always]"]`
@@ -137,8 +158,26 @@ the compose project name `event-tickets`.
     `RAILS_ENV=test bin/rails db:prepare`. Explicit chain instead of the generated `bin/setup`
     (which also starts a server and clears logs); `bin/setup` stays as generated but `bin/et`
     does not call it. Re-run after pulling `Gemfile` changes;
-  - `up` (`docker compose up -d --wait --wait-timeout 120`), `down`, `logs`
-    (`docker compose logs -f`, follows the logs of the detached services);
+  - `up` — picks the host port, then `ET_PORT=<port> docker compose up -d --wait
+    --wait-timeout 120 "$@"` (not `exec`, so it can print afterwards) and on success prints
+    `App: http://localhost:<port>` as the last stdout line; on failure it exits with compose's
+    code. The port, in order:
+    1. `ET_PORT` set → it must be digits in 1–65535, else `ET_PORT must be a port number
+       (1-65535)` on stderr and exit 1 before compose runs; used as is, so a taken port fails in
+       compose's bind (the explicit choice is never second-guessed);
+    2. this project's `web` is running → reuse its port (`docker compose port web 3000` prints
+       `127.0.0.1:<port>`; it exits 1 when `web` is not running). Without this a second `up`
+       would see its own server on the port, pick the next one and recreate `web`;
+    3. otherwise the first port in 3000–3009 where bash's `(exec 3<>/dev/tcp/127.0.0.1/<port>)`
+       fails, i.e. nothing listens. A bash builtin: no `nc` on the host, ~3 ms per port on bash
+       3.2 (checked 2026-11-29). None free → `No free port in 3000-3009; set ET_PORT=<port>` on
+       stderr, exit 1, before compose runs.
+
+    Only `127.0.0.1` is probed: that is the address `web` binds, and wildcard listeners (Docker
+    Desktop publishes `*:3000`) answer there too. Accepted: a listener on `::1` only is not
+    seen, and a port taken between the probe and the bind makes `up` fail as it does with a
+    taken `ET_PORT`;
+  - `down`, `logs` (`docker compose logs -f`, follows the logs of the detached services);
   - `rails …`, `rspec …`, `rubocop …`, `brakeman`, `console`, `bash`;
   - `bundle …` — runs `bundle` in `web`: gems install into the `bundle` volume and
     `Gemfile`/`Gemfile.lock` change on the bind mount, so no rebuild is needed;
@@ -147,7 +186,8 @@ the compose project name `event-tickets`.
   Beyond the list planned in `CLAUDE.md` it adds `build` (CI cache + Dockerfile changes),
   `bundle` (adding gems without host Ruby), `logs` (`up` is detached) and `help` (AC-2);
   approving this spec approves that list. `bin/et` and `CLAUDE.md` are pipeline files, so T3
-  commits `bin/et`, the `CLAUDE.md` Commands section and a lesson together.
+  commits `bin/et`, the `CLAUDE.md` Commands section and a lesson together; T3a does the same for
+  the port selection (`bin/et`, `ET_PORT` in Commands, a paragraph added to the T3 lesson).
 - **`bin/et check`** runs one `bash -c` chain inside one container with `CI=true RAILS_ENV=test`:
   `echo "==> rubocop" && bin/rubocop && echo "==> brakeman" && bin/brakeman --no-pager && echo
   "==> bundler-audit" && bin/bundler-audit check --update && echo "==> rspec" && bundle exec
@@ -167,7 +207,9 @@ the compose project name `event-tickets`.
   (step 2).
 - **SimpleCov** starts at the top of `spec/spec_helper.rb` with the `rails` profile, HTML +
   JSON formatters (`SimpleCov::Formatter::JSONFormatter`, writes `coverage/coverage.json` for
-  Codecov) and `minimum_coverage 90` **only when `ENV["CI"]` is set** — so focused local runs are
+  Codecov; simplecov 1.3 keys it by repo-relative path — `app/…`, root in `meta.root: "/rails"` —
+  with per-file `lines` arrays, the shape Codecov's SimpleCov parser reads; checked on 1.3.2 in
+  T4) and `minimum_coverage 90` **only when `ENV["CI"]` is set** — so focused local runs are
   not failed by coverage (AC-5). Below the threshold SimpleCov exits non-zero from `at_exit`,
   which fails the `&&` chain (proved by AC-5). With `CI` set, `config/environments/test.rb`
   (generated: `config.eager_load = ENV["CI"].present?`) eager-loads `app/`, so the coverage of
@@ -188,10 +230,13 @@ the compose project name `event-tickets`.
   6. `codecov/codecov-action@v5` with `use_oidc: true`, `files: coverage/coverage.json`,
      `fail_ci_if_error: false`.
 
-  `codecov.yml` (new) has `fixes: ["/rails/::"]`: SimpleCov writes absolute container paths
-  (`/rails/app/…`), which must map to repo paths. The 90% gate is SimpleCov's, so a Codecov
-  outage or format change does not turn CI red — which is why AC-6 checks the Codecov page by
-  hand once.
+  No `codecov.yml`: the report paths already are repo paths, and nothing else needs
+  configuring. Codecov's default commit statuses (`codecov/project`, `codecov/patch`) may appear
+  on the PR; they are informational here — AC-6 counts only the `CI` workflow and `main` has no
+  branch protection yet. The 90% gate is SimpleCov's, so a Codecov outage or format change does
+  not turn CI red — which is why AC-6 checks the Codecov page by hand once (that page is also
+  the only proof that Codecov parses the simplecov 1.3 format; if it lists no `app/` files,
+  stop and ask the user).
 - **GitHub repo**: Claude creates `denysc4/event-tickets` (public, empty; `gh` is logged in as
   `denysc4`, the name is free — checked during critique) with `gh repo create`, adds `origin`.
   Before the first push: `git ls-files config/master.key` is empty and
@@ -208,7 +253,8 @@ the compose project name `event-tickets`.
 
 ## Tasks
 
-Order: T1 → T2 → T3 → T4 → T5 → T6 → T7 → T8 → T9 (each needs the previous ones).
+Order: T1 → T2 → T3 → T3a → T4 → T5 → T6 → T7 → T8 → T9 (each needs the previous ones; T4/T5
+were implemented before T3a was added — commit `efbfb89` — and are ticked once their checks pass).
 
 - [x] T1 Bootstrap the Rails 8.1 app on Ruby 4.0 in a one-off container (command above, with
   `--skip`); add linux platforms to `Gemfile.lock` and check `tailwindcss-ruby` resolves for
@@ -224,25 +270,33 @@ Order: T1 → T2 → T3 → T4 → T5 → T6 → T7 → T8 → T9 (each needs th
   pulling `Gemfile` changes"); write a lesson in `docs/lessons/` for the new `bin/et` and its
   four extra subcommands — one commit for all three (pipeline-change rule) — AC-1, AC-2, AC-3,
   AC-8
+- [ ] T3a Free port for `bin/et up`: `docker-compose.yml` publishes
+  `127.0.0.1:${ET_PORT:-3000}:3000`; `bin/et up` validates `ET_PORT`, reuses a running `web`'s
+  port, else probes 3000–3009, prints `App: http://localhost:<port>`; `help` describes it; the
+  `CLAUDE.md` Commands row for `up` mentions `ET_PORT`; add a paragraph to
+  `docs/lessons/2026-11-29-bin-et-entry-point.md` — one commit (pipeline-change rule) — AC-3,
+  AC-8
 - [ ] T4 RSpec + SimpleCov: gems, `rspec:install`, the smoke specs (health, Postgres 17, Ruby
-  version), CI-only coverage threshold, JSON formatter; `.gitignore` has `coverage/` — AC-4,
-  AC-5
+  version), CI-only coverage threshold, JSON formatter (repo-relative keys); `.gitignore` has
+  `coverage/` — AC-4, AC-5
 - [ ] T5 `bin/et check` (fail-fast chain with `echo` step headers); rubocop-rails-omakase,
   brakeman and bundler-audit pass on the generated app (fix offenses, do not disable cops); run
   the three AC-5 cases — AC-4, AC-5
 - [ ] T6 Create the public repo `denysc4/event-tickets` and `origin`; check `config/master.key`
   is ignored and untracked; **user** pushes `main` and signs in to codecov.io once with the
-  `denysc4` GitHub account; write `.github/workflows/ci.yml` and `codecov.yml`; push the branch,
+  `denysc4` GitHub account; write `.github/workflows/ci.yml` (no `codecov.yml`); push the branch,
   open the PR, CI green. Then:
   - T6a open Codecov's page for the PR head SHA and confirm it lists `app/` files;
   - T6b only if the OIDC upload was rejected: the **user** adds a `CODECOV_TOKEN` repo secret,
     the step switches to `token: ${{ secrets.CODECOV_TOKEN }}`, re-run, repeat T6a;
   - T6c red proof on `chore/ci-red-proof` (see Approach) — AC-6
 - [ ] T7 `README.md` (replaces the generated one): name, pitch, CI + Codecov badges, Quickstart,
-  links to `docs/`; badge URLs checked after T6 — AC-7
+  links to `docs/`; the Quickstart says to open the URL `bin/et up` prints; badge URLs checked
+  after T6 — AC-7
 - [ ] T8 Update `docs/project.md` (Ruby 4.0; CI line = `bin/et check` in Docker + Codecov;
   Local run line = `bin/et setup` / `bin/et up`); set ADR 0001 to `accepted` — AC-8
-- [ ] T9 Run AC-1 and AC-3 (including both error cases) once from a fresh state — AC-1, AC-3
+- [ ] T9 Run AC-1 and AC-3 (the four port cases and the unhealthy case) once from a fresh
+  state — AC-1, AC-3
 
 ## Out of scope
 
@@ -260,34 +314,10 @@ Order: T1 → T2 → T3 → T4 → T5 → T6 → T7 → T8 → T9 (each needs th
 
 ## Open questions
 
-Revision requested during `/et-code` (2026-11-29). Both are **decided by the user**; `/et-spec`
-applies them to the ACs / Approach / Tasks, then the spec goes through `/et-critique` and the
-tests through `/et-tests` again. Code so far: T1–T3 done, T4/T5 implemented but not ticked
-(commit `efbfb89`).
-
-1. **SimpleCov writes repo-relative paths.** simplecov 1.3.2 (current) writes
-   `coverage/coverage.json` keys as `app/helpers/application_helper.rb` with `meta.root: "/rails"`,
-   not `/rails/app/…` as the Approach assumed. Its per-file shape (`coverage → {path: {lines:
-   […]}}`) is what Codecov's SimpleCov parser reads, so no path mapping is needed. User's choice:
-   keep simplecov 1.3. To change: the SimpleCov and `codecov.yml` paragraphs of the Approach (drop
-   `fixes: ["/rails/::"]`; decide whether `codecov.yml` is still needed at all); AC-4 check
-   `"/rails/app/` → repo-relative `"app/…"` keys; AC-6 check `codecov.yml has /rails/::` → removed
-   or replaced. Everything else in AC-4/AC-5 is green (`spec/smoke/skeleton.sh AC-4 AC-5` → 26
-   checks, 1 failed).
-2. **`bin/et up` picks a free port.** Port 3000 can be held by another local project (here a
-   `dwallet` container on `0.0.0.0:3000`). User's choice:
-   - `docker-compose.yml` publishes `"127.0.0.1:${ET_PORT:-3000}:3000"` (container port stays 3000);
-   - `bin/et up` without `ET_PORT` takes the first port in 3000…3009 where nothing listens
-     (`nc -z 127.0.0.1 <port>` fails), passes it to compose and prints `App: http://localhost:<port>`
-     after the services are healthy;
-   - `ET_PORT=<n> bin/et up` uses exactly that port and fails if it is taken (today's behaviour);
-   - all ten taken → exit 1 with a message naming the range.
-   To change: AC-3 (port-taken case → `up` starts on the next port and prints it; failure cases
-   move to an explicit taken `ET_PORT` and to "all ten taken"), AC-7 Quickstart wording (open the
-   URL `bin/et up` prints, usually `http://localhost:3000`), the `bin/et` and compose bullets of
-   the Approach, T2/T3/T7/T9. A check-then-bind race is accepted for local dev: `up` then fails
-   as it does today.
-
-Decided earlier, at the critique gate (2026-11-29, user: `ok`, all recommendations taken): keep
-`brakeman --ensure-latest` / `bundler-audit --update` in `check`; red proof on a throwaway draft
-PR `chore/ci-red-proof`; Codecov via OIDC first, `CODECOV_TOKEN` only as fallback.
+- _none_. Revision 2 (2026-11-29, decided by the user during `/et-code`, applied here): keep
+  simplecov 1.3 with its repo-relative paths and drop the `/rails/` mapping and `codecov.yml`;
+  `bin/et up` picks the first free port in 3000–3009, `ET_PORT` overrides. Why the revision:
+  [lesson](../../lessons/2026-11-29-verify-tool-output-assumptions.md).
+- Decided at the first critique gate (2026-11-29, user: `ok`, all recommendations taken): keep
+  `brakeman --ensure-latest` / `bundler-audit --update` in `check`; red proof on a throwaway
+  draft PR `chore/ci-red-proof`; Codecov via OIDC first, `CODECOV_TOKEN` only as fallback.
