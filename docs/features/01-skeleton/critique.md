@@ -1,6 +1,6 @@
 # Critique — 01-skeleton
 
-**Status:** awaiting approval
+**Status:** approved (2026-11-29)
 
 ## Round 1
 **plan-skeptic:** concerns · **plan-executor:** blocking (labelled `concerns`, but 5 majors ≥ 2 →
@@ -72,3 +72,7 @@
   history clean.
 - **Codecov via OIDC** with a `CODECOV_TOKEN` fallback that only you can add (repo secret).
   Recommendation: try OIDC first.
+
+## Decisions (2026-11-29)
+User replied `ok`: the spec is approved and all three recommendations above are taken — keep the
+security-gate non-determinism, red proof on a throwaway draft PR, Codecov via OIDC first.

@@ -4,7 +4,7 @@
 gets a running Rails 8.1 app on Postgres 17 with RSpec, RuboCop, Brakeman, bundler-audit and a
 CI that runs the same checks — with no Ruby on the host.
 **Roadmap step:** [1 — Skeleton](../../roadmap.md)
-**Status:** critiqued
+**Status:** approved
 **Mode:** light (smoke checks instead of feature tests, see [pipeline.md](../../pipeline.md#light-mode-roadmap-step-1-only))
 **ADR:** [0001 — Develop and run CI inside Docker through `bin/et`](../../adr/0001-docker-everywhere-via-bin-et.md)
 
@@ -258,4 +258,6 @@ Order: T1 → T2 → T3 → T4 → T5 → T6 → T7 → T8 → T9 (each needs th
 
 ## Open questions
 
-- _none_ (decisions the user may override are listed in [critique.md](critique.md))
+- _none_ — decided at the critique gate (2026-11-29, user: `ok`, all recommendations taken):
+  keep `brakeman --ensure-latest` / `bundler-audit --update` in `check`; red proof on a throwaway
+  draft PR `chore/ci-red-proof`; Codecov via OIDC first, `CODECOV_TOKEN` only as fallback.
