@@ -54,6 +54,12 @@ group :development, :test do
 
   # Omakase Ruby styling [https://github.com/rails/rubocop-rails-omakase/]
   gem "rubocop-rails-omakase", require: false
+
+  # RSpec for Rails [https://github.com/rspec/rspec-rails]
+  gem "rspec-rails", "~> 8.0"
+
+  # Line coverage; the 90% gate is on under CI (spec/spec_helper.rb)
+  gem "simplecov", "~> 1.3", require: false
 end
 
 group :development do

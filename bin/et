@@ -78,6 +78,9 @@ case "$cmd" in
   bash) in_web bash "$@" ;;
   bundle) in_web bundle "$@" ;;
   check)
-    echo "bin/et check: not implemented yet (roadmap step 1, task T5)" >&2
-    exit 1 ;;
+    # One container, fail-fast; the ==> headers show which step stopped the chain.
+    in_web bash -c 'echo "==> rubocop" && bin/rubocop &&
+      echo "==> brakeman" && bin/brakeman --no-pager &&
+      echo "==> bundler-audit" && bin/bundler-audit check --update &&
+      echo "==> rspec" && bundle exec rspec' ;;
 esac
