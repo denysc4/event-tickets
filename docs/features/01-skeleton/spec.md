@@ -214,7 +214,7 @@ Order: T1 → T2 → T3 → T4 → T5 → T6 → T7 → T8 → T9 (each needs th
   `--skip`); add linux platforms to `Gemfile.lock` and check `tailwindcss-ruby` resolves for
   both; delete `bin/ci` and `config/ci.rb` if generated; record the installed Ruby/Rails versions
   in the Approach — AC-1, AC-4
-- [ ] T2 `Dockerfile.dev` (`ARG RUBY_VERSION`, check the gem path is `/usr/local/bundle`),
+- [x] T2 `Dockerfile.dev` (`ARG RUBY_VERSION`, check the gem path is `/usr/local/bundle`),
   `docker-compose.yml` (`x-app` anchor; `db` with `POSTGRES_PASSWORD`, `web` on
   `127.0.0.1:3000`, `css`, all with healthchecks; volumes `pgdata`, `bundle`);
   `config/database.yml` reads `DB_HOST`/`DB_USER`/`DB_PASSWORD` — AC-1, AC-3
