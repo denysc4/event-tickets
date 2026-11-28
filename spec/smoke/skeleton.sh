@@ -1,0 +1,518 @@
+#!/usr/bin/env bash
+# Smoke checks for roadmap step 1 (docs/features/01-skeleton, light mode — see docs/pipeline.md).
+# Runs every acceptance criterion from the host shell. Plain bash 3.2 (macOS /bin/bash).
+#
+#   spec/smoke/skeleton.sh             AC-2 AC-4 AC-5 AC-6 AC-7 AC-8 (non-destructive)
+#   spec/smoke/skeleton.sh AC-2 AC-8   only these
+#   spec/smoke/skeleton.sh AC-1 AC-3   DESTRUCTIVE: resets to the spec's "fresh state" first —
+#                                      `docker compose down -v --rmi all` deletes the event-tickets
+#                                      containers, volumes (dev and test databases) and images,
+#                                      then runs the checks in a fresh `git clone` of HEAD
+#   spec/smoke/skeleton.sh all         every AC
+#
+# AC-5 temporarily edits two files in the working copy and restores them on exit.
+# AC-6 and AC-7 need network, `gh`, the pushed PR and the closed red-proof PR (task T6).
+# Exit status: 0 when every check passes, 1 otherwise. Logs stay in $WORK on failure.
+
+set -uo pipefail
+unset CI RAILS_ENV
+
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+cd "$ROOT" || exit 1
+
+REPO=denysc4/event-tickets
+FEATURE_BRANCH=feat/01-skeleton
+RED_BRANCH=chore/ci-red-proof
+PROJECT=event-tickets
+IMAGE=event-tickets-dev
+SUBCOMMANDS="help build setup up down logs rails rspec rubocop brakeman console bash bundle check"
+CI_BADGE="https://github.com/$REPO/actions/workflows/ci.yml/badge.svg"
+CODECOV_BADGE="https://codecov.io/gh/$REPO/graph/badge.svg"
+# Prints "<Rails.env> <database> <server_version>", so a check sees which DB answered.
+DB_RUNNER='c = ActiveRecord::Base.connection; puts [Rails.env, c.current_database, c.select_value("SHOW server_version")].join(" ")'
+
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/et-smoke.XXXXXX")
+CHECKS=0
+FAILED=0
+FAILURES=""
+MANUAL=""
+AC=""
+RC=0
+RESTORE=""
+NC_PID=""
+CLONE=""
+FRESH=""
+SETUP_DONE=""
+
+# --- reporting ---------------------------------------------------------------------------------
+
+start() { AC=$1; printf '\n== %s — %s\n' "$1" "$2"; }
+pass() { CHECKS=$((CHECKS + 1)); printf '  ok      %s\n' "$1"; }
+fail() {
+  CHECKS=$((CHECKS + 1)); FAILED=$((FAILED + 1))
+  printf '  FAIL    %s\n' "$1"
+  FAILURES="$FAILURES
+  $AC: $1"
+}
+manual() { printf '  MANUAL  %s\n' "$1"; MANUAL="$MANUAL
+  $AC: $1"; }
+
+# check "description" command [args…] — passes when the command succeeds
+check() { local desc=$1; shift; if "$@"; then pass "$desc"; else fail "$desc"; return 1; fi; }
+
+# --- running commands --------------------------------------------------------------------------
+
+# run NAME cmd… — stdout → $WORK/NAME.out, stderr → $WORK/NAME.err, exit code → RC
+run() { local name=$1; shift; "$@" </dev/null >"$WORK/$name.out" 2>"$WORK/$name.err"; RC=$?; }
+# runc NAME cmd… — stdout and stderr together → $WORK/NAME.log, exit code → RC
+runc() { local name=$1; shift; "$@" </dev/null >"$WORK/$name.log" 2>&1; RC=$?; }
+
+rc_is() { [ "$RC" -eq "$1" ]; }
+rc_nonzero() { [ "$RC" -ne 0 ]; }
+has() { grep -q -- "$2" "$1"; }
+has_fixed() { grep -qF -- "$2" "$1"; }
+lacks() { ! grep -q -- "$2" "$1"; }
+lacks_fixed() { ! grep -qF -- "$2" "$1"; }
+empty() { [ ! -s "$1" ]; }
+same_file() { diff -q "$1" "$2" >/dev/null; }
+absent() { local f; for f in "$@"; do [ ! -e "$f" ] || return 1; done; }
+
+# in_order FILE pattern… — each fixed string occurs, on a later line than the previous one
+in_order() {
+  local file=$1 last=0 line pat; shift
+  for pat in "$@"; do
+    line=$(grep -nF -- "$pat" "$file" | head -1 | cut -d: -f1)
+    [ -n "$line" ] && [ "$line" -gt "$last" ] || return 1
+    last=$line
+  done
+}
+
+need_bin_et() {
+  if [ -x bin/et ]; then return 0; fi
+  fail "bin/et exists and is executable (in $(pwd))"
+  return 1
+}
+
+# Subcommand names in a usage text: lines "  <name> [args]  <description>" (two-space indent,
+# then a name, then at least one more word).
+usage_names() { sed -n 's/^  \([a-z][a-z-]*\)[[:space:]][[:space:]]*[^[:space:]].*/\1/p' "$1" | sort -u; }
+expected_names() { printf '%s\n' $SUBCOMMANDS | sort -u; }
+same_names() { diff <(usage_names "$1") <(expected_names) >"$WORK/names.diff"; }
+
+# --- temporary edits (AC-5) --------------------------------------------------------------------
+
+bak_path() { printf '%s/bak.%s' "$WORK" "$(printf '%s' "$1" | tr / _)"; }
+backup() { cp -p "$1" "$(bak_path "$1")" && RESTORE="$RESTORE $1"; }
+restore_all() {
+  local f
+  for f in $RESTORE; do cp -p "$(bak_path "$f")" "$f"; done
+  RESTORE=""
+}
+
+# inject_after FILE PATTERN TEXT — insert TEXT (may contain \n) after the first line matching PATTERN
+inject_after() {
+  local file=$1 pattern=$2 text=$3
+  awk -v pat="$pattern" -v text="$text" '
+    { print }
+    !done && index($0, pat) { n = split(text, lines, "\\n"); for (i = 1; i <= n; i++) print lines[i]; done = 1 }
+  ' "$file" >"$WORK/inject.tmp" && cat "$WORK/inject.tmp" >"$file"
+}
+
+cleanup() {
+  restore_all
+  [ -n "$NC_PID" ] && kill "$NC_PID" 2>/dev/null
+  if [ -n "$CLONE" ] && [ -x "$CLONE/bin/et" ]; then (cd "$CLONE" && bin/et down) >/dev/null 2>&1; fi
+  if [ "$FAILED" -eq 0 ]; then rm -rf "$WORK"; fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+# --- docker helpers (AC-1, AC-3) ---------------------------------------------------------------
+
+project_containers() { docker ps -q --filter "label=com.docker.compose.project=$PROJECT" "$@"; }
+healthy() { [ -n "$(project_containers --filter "label=com.docker.compose.service=$1" --filter health=healthy)" ]; }
+ports_of() { project_containers --filter "label=com.docker.compose.service=$1" --format '{{.Ports}}'; }
+web_on_loopback_only() {
+  local ports; ports=$(ports_of web)
+  printf '%s' "$ports" | grep -qF "127.0.0.1:3000->3000/tcp" && ! printf '%s' "$ports" | grep -qE "(0\.0\.0\.0|\[::\]):"
+}
+db_unpublished() { local ports; ports=$(ports_of db); [ -n "$(project_containers --filter label=com.docker.compose.service=db)" ] && ! printf '%s' "$ports" | grep -qF -- "->"; }
+nothing_running() { [ -z "$(project_containers)" ]; }
+image_exists() { docker image inspect "$IMAGE" >/dev/null 2>&1; }
+image_missing() { ! image_exists; }
+up_returns_200() { [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://localhost:3000/up)" = 200 ]; }
+up_unreachable() { ! curl -fsS -o /dev/null --max-time 5 http://localhost:3000/up 2>/dev/null; }
+# db_answers LOG ENV — the runner line says ENV, event_tickets_ENV, PostgreSQL 17.x
+db_answers() { grep -qE "^$2 event_tickets_$2 17\.[0-9]" "$1"; }
+
+# Spec: "fresh state" = `docker compose down -v --rmi all` in the working copy, then a fresh
+# `git clone` of the branch into a temporary directory. Done once per run.
+fresh_state() {
+  [ -n "$FRESH" ] && return 0
+  local saved_ac=$AC
+  AC="fresh state"
+  printf '\n== fresh state (destructive: containers, volumes and images of %s)\n' "$PROJECT"
+  # Guard: without our compose file, `docker compose` would search parent directories and could
+  # tear down an unrelated project.
+  if ! grep -q "^name: $PROJECT\$" docker-compose.yml 2>/dev/null; then
+    fail "docker-compose.yml exists with 'name: $PROJECT'"
+    AC=$saved_ac; return 1
+  fi
+  if [ -n "$(git status --porcelain)" ]; then
+    printf '  note    uncommitted changes are not in the clone; it tests HEAD only\n'
+  fi
+  runc fresh-down docker compose -f "$ROOT/docker-compose.yml" down -v --rmi all
+  if ! rc_is 0; then fail "docker compose down -v --rmi all (log: $WORK/fresh-down.log)"; AC=$saved_ac; return 1; fi
+  CLONE="$WORK/clone"
+  if ! git clone -q --branch "$(git rev-parse --abbrev-ref HEAD)" "$ROOT" "$CLONE"; then
+    fail "git clone of HEAD into $CLONE"; CLONE=""; AC=$saved_ac; return 1
+  fi
+  pass "fresh state: compose project removed, clone at $CLONE"
+  FRESH=1; AC=$saved_ac
+}
+
+# --- acceptance criteria -----------------------------------------------------------------------
+
+ac1() {
+  start AC-1 "Setup from a fresh state"
+  fresh_state || return
+  cd "$CLONE" || return
+  need_bin_et || { cd "$ROOT"; return; }
+  check "image $IMAGE does not exist before setup" image_missing
+  runc setup-1 bin/et setup
+  check "bin/et setup exits 0 (log: $WORK/setup-1.log)" rc_is 0
+  SETUP_DONE=1
+  check "image $IMAGE exists after setup (built in this run)" image_exists
+  runc pg-dev bin/et rails runner "$DB_RUNNER"
+  check "development DB answers: exit 0 (log: $WORK/pg-dev.log)" rc_is 0
+  check "development env reaches event_tickets_development on PostgreSQL 17.x" \
+    db_answers "$WORK/pg-dev.log" development
+  runc pg-test env RAILS_ENV=test bin/et rails runner "$DB_RUNNER"
+  check "test DB exists: RAILS_ENV=test rails runner exits 0 (log: $WORK/pg-test.log)" rc_is 0
+  # Fails if bin/et does not forward RAILS_ENV: the runner would answer from the dev DB.
+  check "RAILS_ENV=test is forwarded and reaches event_tickets_test on PostgreSQL 17.x" \
+    db_answers "$WORK/pg-test.log" test
+  runc setup-2 bin/et setup
+  check "second bin/et setup exits 0 (idempotent; log: $WORK/setup-2.log)" rc_is 0
+  cd "$ROOT" || exit 1
+}
+
+ac2() {
+  start AC-2 "bin/et usage and Docker errors"
+  need_bin_et || return
+  local stub="$WORK/stub" marker="$WORK/docker-was-called" cmd
+  mkdir -p "$stub"
+  printf '#!/bin/sh\ntouch "%s"\nexit 1\n' "$marker" >"$stub/docker"
+  chmod +x "$stub/docker"
+
+  run help env PATH="$stub:$PATH" bin/et help
+  check "help: exit 0" rc_is 0
+  check "help: usage on stdout lists exactly: $SUBCOMMANDS (see $WORK/names.diff)" same_names "$WORK/help.out"
+  check "help: nothing on stderr" empty "$WORK/help.err"
+
+  run noargs env PATH="$stub:$PATH" bin/et
+  check "no arguments: exit 1" rc_is 1
+  check "no arguments: usage on stderr" same_names "$WORK/noargs.err"
+  check "no arguments: nothing on stdout" empty "$WORK/noargs.out"
+
+  run unknown env PATH="$stub:$PATH" bin/et frobnicate
+  check "unknown subcommand: exit 1" rc_is 1
+  check "unknown subcommand: usage on stderr" same_names "$WORK/unknown.err"
+  check "unknown subcommand: nothing on stdout" empty "$WORK/unknown.out"
+
+  check "help / no arguments / unknown never call docker" absent "$marker"
+  # Self-test of the stub: a real subcommand must call it, otherwise the check above proves nothing.
+  run stub-self-test env PATH="$stub:$PATH" bin/et rspec
+  check "stub self-test: bin/et rspec does call docker" test -e "$marker"
+
+  for cmd in $SUBCOMMANDS; do
+    [ "$cmd" = help ] && continue
+    run "nodocker-$cmd" env -u DOCKER_CONTEXT DOCKER_HOST=unix:///nonexistent bin/et "$cmd"
+    check "Docker unreachable, bin/et $cmd: exit 1" rc_is 1
+    check "Docker unreachable, bin/et $cmd: 'Docker is not running' on stderr" \
+      has_fixed "$WORK/nodocker-$cmd.err" "Docker is not running"
+    check "Docker unreachable, bin/et $cmd: no other output" only_docker_message "$cmd"
+  done
+}
+
+only_docker_message() {
+  empty "$WORK/nodocker-$1.out" && ! grep -vF "Docker is not running" "$WORK/nodocker-$1.err" | grep -q .
+}
+
+ac3() {
+  start AC-3 "Up / down from a fresh state"
+  fresh_state || return
+  cd "$CLONE" || return
+  need_bin_et || { cd "$ROOT"; return; }
+  if [ -z "$SETUP_DONE" ]; then
+    runc setup-3 bin/et setup
+    check "precondition: bin/et setup exits 0 (log: $WORK/setup-3.log)" rc_is 0
+  fi
+  check "precondition: nothing answers on localhost:3000" up_unreachable
+  check "tailwind.css is not built before up (setup does not build CSS)" \
+    absent app/assets/builds/tailwind.css
+
+  runc up bin/et up
+  check "bin/et up exits 0 (log: $WORK/up.log)" rc_is 0
+  check "web is healthy when up returns" healthy web
+  check "css is healthy when up returns" healthy css
+  check "web publishes only 127.0.0.1:3000 (dev error pages stay off the network)" web_on_loopback_only
+  check "db publishes no port to the host" db_unpublished
+  check "GET http://localhost:3000/up → 200" up_returns_200
+  check "app/assets/builds/tailwind.css exists and is non-empty (built by the css watcher)" \
+    test -s app/assets/builds/tailwind.css
+
+  runc down bin/et down
+  check "bin/et down exits 0" rc_is 0
+  check "no $PROJECT container is running after down" nothing_running
+  check "GET /up fails after down" up_unreachable
+
+  # Error case 1: port 3000 is taken.
+  nc -l 127.0.0.1 3000 >/dev/null 2>&1 &
+  NC_PID=$!
+  sleep 1
+  check "precondition: nc holds 127.0.0.1:3000" kill -0 "$NC_PID"
+  runc up-port-taken bin/et up
+  check "port taken: bin/et up exits non-zero (log: $WORK/up-port-taken.log)" rc_nonzero
+  check "port taken: failed on the port bind" \
+    grep -qiE "address already in use|port is already allocated" "$WORK/up-port-taken.log"
+  kill "$NC_PID" 2>/dev/null; wait "$NC_PID" 2>/dev/null; NC_PID=""
+  runc down-port bin/et down
+
+  # Error case 2: css never becomes healthy. Remove the CSS built above, or the healthcheck
+  # (`test -s tailwind.css`) would pass on the stale file.
+  rm -f app/assets/builds/tailwind.css
+  awk '/tailwindcss:watch/ { sub(/command:.*/, "command: [\"sleep\", \"infinity\"]") } { print }' \
+    docker-compose.yml >"$WORK/compose.tmp" && cat "$WORK/compose.tmp" >docker-compose.yml
+  if check "precondition: css command replaced by sleep infinity" has_fixed docker-compose.yml '["sleep", "infinity"]'; then
+    local t0=$SECONDS elapsed
+    runc up-unhealthy bin/et up
+    elapsed=$((SECONDS - t0))
+    check "css unhealthy: bin/et up exits non-zero (log: $WORK/up-unhealthy.log)" rc_nonzero
+    # The 120 s --wait-timeout is the upper bound; Docker may mark css unhealthy earlier
+    # (start_period 20 s + 15 retries × 2 s ≈ 50 s). Below 20 s it did not wait for health at all.
+    check "css unhealthy: up waited for health, bounded by the timeout (${elapsed}s in 20..150)" \
+      test "$elapsed" -ge 20 -a "$elapsed" -le 150
+  fi
+  git checkout -q -- docker-compose.yml
+  runc down-unhealthy bin/et down
+  cd "$ROOT" || exit 1
+}
+
+ac4() {
+  start AC-4 "bin/et check passes"
+  need_bin_et || return
+  check "bin/ci and config/ci.rb are deleted (bin/et check is the only entry point)" absent bin/ci config/ci.rb
+  rm -rf coverage
+  runc check bin/et check
+  check "bin/et check exits 0 (log: $WORK/check.log)" rc_is 0
+  check "steps run in order: rubocop → brakeman → bundler-audit → rspec" \
+    in_order "$WORK/check.log" "==> rubocop" "==> brakeman" "==> bundler-audit" "==> rspec"
+  check "rspec: at least the 3 smoke examples, 0 failures, none pending" three_smoke_examples_green
+  check "coverage/coverage.json written" test -s coverage/coverage.json
+  # eager_load under CI counts app/ files; container paths are what codecov.yml has to map.
+  # Container paths are what codecov.yml has to map to the repo root.
+  check "coverage.json has app/ files under /rails/" has_fixed coverage/coverage.json '"/rails/app/'
+  runc eager-load env CI=true RAILS_ENV=test bin/et rails runner 'puts "eager_load=#{Rails.application.config.eager_load}"'
+  check "test env eager-loads when CI is set (log: $WORK/eager-load.log)" has_fixed "$WORK/eager-load.log" "eager_load=true"
+}
+
+three_smoke_examples_green() {
+  local summary count
+  summary=$(grep -E '^[0-9]+ examples?, 0 failures' "$WORK/check.log" | tail -1)
+  [ -n "$summary" ] || return 1
+  count=${summary%% *}
+  [ "$count" -ge 3 ] && ! printf '%s' "$summary" | grep -q pending
+}
+
+ac5() {
+  start AC-5 "bin/et check fails fast"
+  need_bin_et || return
+  local helper=app/helpers/application_helper.rb health=spec/requests/health_spec.rb
+  check "precondition: $helper and $health exist" test -f "$helper" -a -f "$health" || return
+
+  # Case 1: a RuboCop offense stops the chain before brakeman.
+  backup "$helper"
+  inject_after "$helper" "module ApplicationHelper" "  def smoke_offense = 'single quotes'"
+  if check "case 1: offense injected" has_fixed "$helper" "smoke_offense"; then
+    runc fail-rubocop bin/et check
+    check "case 1: exits non-zero (log: $WORK/fail-rubocop.log)" rc_nonzero
+    check "case 1: failed on Style/StringLiterals" has_fixed "$WORK/fail-rubocop.log" "Style/StringLiterals"
+    check "case 1: ==> rubocop ran" has_fixed "$WORK/fail-rubocop.log" "==> rubocop"
+    check "case 1: brakeman, bundler-audit, rspec did not run" stopped_after_rubocop
+  fi
+  restore_all
+
+  # Case 2: a failing example fails the check.
+  backup "$health"
+  inject_after "$health" "have_http_status(:ok)" "    expect(1).to eq(2)"
+  if check "case 2: failing expectation injected" has_fixed "$health" "expect(1).to eq(2)"; then
+    runc fail-rspec bin/et check
+    check "case 2: exits non-zero (log: $WORK/fail-rspec.log)" rc_nonzero
+    check "case 2: failed in rspec with 1 failure" in_order "$WORK/fail-rspec.log" "==> rspec" "1 failure"
+  fi
+  restore_all
+
+  # Case 3: an uncovered 15-statement method drops coverage below 90%.
+  backup "$helper"
+  inject_after "$helper" "module ApplicationHelper" "$(uncovered_method)"
+  if check "case 3: uncovered method injected" has_fixed "$helper" "smoke_uncovered"; then
+    runc fail-coverage bin/et check
+    check "case 3: exits non-zero (log: $WORK/fail-coverage.log)" rc_nonzero
+    check "case 3: passed rubocop/brakeman/bundler-audit and all examples" \
+      in_order "$WORK/fail-coverage.log" "==> rspec" " 0 failures"
+    check "case 3: SimpleCov minimum-coverage message" \
+      has_fixed "$WORK/fail-coverage.log" "below the expected minimum coverage (90.00%)"
+    # Same low coverage, focused run: the gate is off without CI and on with CI.
+    runc low-focused bin/et rspec "$health"
+    check "case 3: focused run, CI unset: exits 0 despite low coverage (log: $WORK/low-focused.log)" rc_is 0
+    runc low-focused-ci env CI=true bin/et rspec "$health"
+    check "case 3: focused run, CI=true: exits non-zero (log: $WORK/low-focused-ci.log)" rc_nonzero
+    check "case 3: focused run, CI=true: SimpleCov minimum-coverage message" \
+      has_fixed "$WORK/low-focused-ci.log" "below the expected minimum coverage (90.00%)"
+  fi
+  restore_all
+
+  # A focused run on the clean tree, CI unset, is not failed by the threshold.
+  runc focused bin/et rspec "$health"
+  check "focused run: exits 0 (log: $WORK/focused.log)" rc_is 0
+  check "focused run: 1 example, 0 failures" has_fixed "$WORK/focused.log" "1 example, 0 failures"
+  check "focused run: no coverage failure" lacks_fixed "$WORK/focused.log" "minimum coverage"
+}
+
+stopped_after_rubocop() {
+  local log="$WORK/fail-rubocop.log"
+  lacks_fixed "$log" "==> brakeman" && lacks_fixed "$log" "==> bundler-audit" && lacks_fixed "$log" "==> rspec"
+}
+
+# 15 statement lines that no spec calls, written as \n-separated text for inject_after.
+uncovered_method() {
+  local text="  def smoke_uncovered\n    value = 0" i
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13; do text="$text\n    value += $i"; done
+  printf '%s' "$text\n    value\n  end"
+}
+
+ac6() {
+  start AC-6 "CI"
+  local ci=.github/workflows/ci.yml
+  if ! check "$ci exists" test -f "$ci"; then return; fi
+  check "workflow is named CI" has "$ci" '^name: CI$'
+  # Parsed, not grepped: `pull_request` also appears in the concurrency expression. Psych reads
+  # the `on:` key as true.
+  runc ci-triggers bin/et rails runner \
+    'on = YAML.load_file(".github/workflows/ci.yml").then { |w| w["on"] || w[true] }; puts "pull_request=#{on.key?("pull_request")} push=#{Array(on.dig("push", "branches")).join(",")}"'
+  check "triggers: pull_request and push to main only (log: $WORK/ci-triggers.log)" \
+    has_fixed "$WORK/ci-triggers.log" "pull_request=true push=main"
+  check "cancels superseded runs only for pull requests" has_fixed "$ci" "github.event_name == 'pull_request'"
+  check "steps: bake (layer cache) → bin/et setup → bin/et check → Codecov" \
+    in_order "$ci" "docker/bake-action@" "bin/et setup" "bin/et check" "codecov/codecov-action@"
+  check "layer cache uses the GitHub Actions cache" has_fixed "$ci" "type=gha"
+  check "uploads coverage/coverage.json" has_fixed "$ci" "coverage/coverage.json"
+  check "no native Ruby CI left (generated workflow replaced)" no_setup_ruby
+  check "codecov.yml maps /rails/ to the repo root" has_fixed codecov.yml '/rails/::'
+
+  if ! check "gh is installed" command -v gh; then return; fi
+  # Only the CI workflow counts: Codecov statuses must never turn the PR red (spec, Approach).
+  run pr-checks gh pr checks "$FEATURE_BRANCH" --repo "$REPO" --json workflow,bucket \
+    --jq '[.[] | select(.workflow == "CI")] | (length > 0 and all(.bucket == "pass"))'
+  check "CI workflow is green on the $FEATURE_BRANCH PR (log: $WORK/pr-checks.out)" has_fixed "$WORK/pr-checks.out" "true"
+
+  local red_run
+  red_run=$(gh run list --repo "$REPO" --workflow ci.yml --branch "$RED_BRANCH" \
+    --json databaseId,conclusion --jq '[.[] | select(.conclusion == "failure")][0].databaseId' 2>/dev/null)
+  if check "red proof: a CI run on $RED_BRANCH failed" test -n "$red_run" -a "$red_run" != null; then
+    run red-log gh run view "$red_run" --repo "$REPO" --log-failed
+    check "red proof: it failed because of the injected example (1 failure)" has_fixed "$WORK/red-log.out" "1 failure"
+  fi
+  run red-pr gh pr list --repo "$REPO" --head "$RED_BRANCH" --state closed --json number --jq length
+  check "red proof: its draft PR is closed" test "$(cat "$WORK/red-pr.out")" -ge 1 2>/dev/null
+  run red-branch git ls-remote --heads "https://github.com/$REPO.git" "$RED_BRANCH"
+  check "red proof: branch $RED_BRANCH is deleted on GitHub" rc_is_0_and_empty red-branch
+
+  manual "Codecov report for the PR head commit lists files under app/:
+          https://app.codecov.io/gh/$REPO/commit/\$(gh pr view $FEATURE_BRANCH --repo $REPO --json headRefOid --jq .headRefOid)"
+}
+
+no_setup_ruby() { ! grep -rq "ruby/setup-ruby" .github/workflows; }
+rc_is_0_and_empty() { rc_is 0 && empty "$WORK/$1.out"; }
+
+ac7() {
+  start AC-7 "README"
+  if ! check "README.md exists" test -f README.md; then return; fi
+  check "first heading names the project" grep -qiE '^# .*event tickets' README.md
+  check "not the README generated by rails new" lacks_fixed README.md "This README would normally document"
+  check "CI badge links to its page" has_fixed README.md "]($CI_BADGE)](http"
+  check "Codecov badge links to its page" has_fixed README.md "]($CODECOV_BADGE)](http"
+  check "Quickstart names Docker as the requirement" has_fixed README.md "Docker"
+  check "Quickstart: bin/et setup" has_fixed README.md "bin/et setup"
+  check "Quickstart: bin/et up" has_fixed README.md "bin/et up"
+  check "Quickstart: http://localhost:3000" has_fixed README.md "http://localhost:3000"
+  check "links to docs/" has_fixed README.md "](docs/"
+  check "CI badge URL returns 200 with an SVG" serves_svg "$CI_BADGE" ci-badge
+  check "Codecov badge URL returns 200 with an SVG" serves_svg "$CODECOV_BADGE" codecov-badge
+  manual "README has a one-paragraph pitch (read it)"
+}
+
+serves_svg() {
+  local code
+  code=$(curl -sL --max-time 15 -o "$WORK/$2.svg" -w '%{http_code}' "$1")
+  [ "$code" = 200 ] && grep -q "<svg" "$WORK/$2.svg"
+}
+
+ac8() {
+  start AC-8 "Docs match reality"
+  need_bin_et || return
+  run help-8 bin/et help
+  awk '/^## Commands/ { f = 1; next } /^## / { f = 0 } f' CLAUDE.md >"$WORK/commands.md"
+  grep -o 'bin/et [a-z][a-z-]*' "$WORK/commands.md" | awk '{ print $2 }' | sort -u >"$WORK/claude-names"
+  usage_names "$WORK/help-8.out" >"$WORK/help-names"
+  check "CLAUDE.md Commands names exactly the subcommands of bin/et help (diff $WORK/claude-names $WORK/help-names)" \
+    same_file "$WORK/claude-names" "$WORK/help-names"
+  check "CLAUDE.md Commands says to run bin/et setup after pulling Gemfile changes" commands_mention_gemfile
+  check "CLAUDE.md Commands no longer says 'Not available yet'" lacks_fixed "$WORK/commands.md" "Not available yet"
+
+  check "project.md says Ruby 4.0" has_fixed docs/project.md "Ruby 4.0"
+  check "project.md no longer says Ruby 3.4" lacks_fixed docs/project.md "Ruby 3.4"
+  bullet "CI" >"$WORK/ci-line"
+  check "project.md CI line: bin/et check" has_fixed "$WORK/ci-line" "bin/et check"
+  check "project.md CI line: Docker" has_fixed "$WORK/ci-line" "Docker"
+  check "project.md CI line: Codecov" has_fixed "$WORK/ci-line" "Codecov"
+  check "project.md CI line: no Postgres service container" lacks_fixed "$WORK/ci-line" "service container"
+  bullet "Local run" >"$WORK/local-line"
+  check "project.md Local run line: bin/et setup" has_fixed "$WORK/local-line" "bin/et setup"
+  check "project.md Local run line: bin/et up" has_fixed "$WORK/local-line" "bin/et up"
+  check "project.md Local run line: no docker compose up" lacks_fixed "$WORK/local-line" "docker compose up"
+  check "project.md Local run line: no bin/setup" lacks_fixed "$WORK/local-line" "bin/setup"
+  check "ADR 0001 is accepted" grep -q '^\*\*Status:\*\* accepted' docs/adr/0001-docker-everywhere-via-bin-et.md
+}
+
+commands_mention_gemfile() { has_fixed "$WORK/commands.md" "Gemfile" && has_fixed "$WORK/commands.md" "bin/et setup"; }
+
+# bullet NAME — the "- **NAME…" bullet of docs/project.md with its continuation lines
+bullet() {
+  awk -v name="- **$1" 'index($0, name) == 1 { f = 1; print; next } f && /^(- |#|$)/ { f = 0 } f' docs/project.md
+}
+
+# --- main --------------------------------------------------------------------------------------
+
+if [ $# -eq 0 ]; then set -- AC-2 AC-4 AC-5 AC-6 AC-7 AC-8; fi
+if [ "$1" = all ]; then set -- AC-1 AC-2 AC-3 AC-4 AC-5 AC-6 AC-7 AC-8; fi
+
+for arg in "$@"; do
+  case "$arg" in
+    AC-[1-8]) ;;
+    *) printf 'usage: %s [all | AC-1 … AC-8]\n' "$0" >&2; exit 2 ;;
+  esac
+done
+
+selected=" $* "
+for ac in AC-1 AC-2 AC-3 AC-4 AC-5 AC-6 AC-7 AC-8; do
+  case "$selected" in *" $ac "*) "ac${ac#AC-}" ;; esac
+done
+
+printf '\n%d checks, %d failed\n' "$CHECKS" "$FAILED"
+[ -n "$MANUAL" ] && printf 'Manual checks:%s\n' "$MANUAL"
+if [ "$FAILED" -gt 0 ]; then
+  printf 'Failed:%s\nLogs: %s\n' "$FAILURES" "$WORK"
+  exit 1
+fi
