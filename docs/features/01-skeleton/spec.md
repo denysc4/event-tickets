@@ -4,7 +4,7 @@
 gets a running Rails 8.1 app on Postgres 17 with RSpec, RuboCop, Brakeman, bundler-audit and a
 CI that runs the same checks — with no Ruby on the host.
 **Roadmap step:** [1 — Skeleton](../../roadmap.md)
-**Status:** approved
+**Status:** draft (revision requested in `/et-code`, 2026-11-29 — see Open questions)
 **Mode:** light (smoke checks instead of feature tests, see [pipeline.md](../../pipeline.md#light-mode-roadmap-step-1-only))
 **ADR:** [0001 — Develop and run CI inside Docker through `bin/et`](../../adr/0001-docker-everywhere-via-bin-et.md)
 
@@ -260,6 +260,34 @@ Order: T1 → T2 → T3 → T4 → T5 → T6 → T7 → T8 → T9 (each needs th
 
 ## Open questions
 
-- _none_ — decided at the critique gate (2026-11-29, user: `ok`, all recommendations taken):
-  keep `brakeman --ensure-latest` / `bundler-audit --update` in `check`; red proof on a throwaway
-  draft PR `chore/ci-red-proof`; Codecov via OIDC first, `CODECOV_TOKEN` only as fallback.
+Revision requested during `/et-code` (2026-11-29). Both are **decided by the user**; `/et-spec`
+applies them to the ACs / Approach / Tasks, then the spec goes through `/et-critique` and the
+tests through `/et-tests` again. Code so far: T1–T3 done, T4/T5 implemented but not ticked
+(commit `efbfb89`).
+
+1. **SimpleCov writes repo-relative paths.** simplecov 1.3.2 (current) writes
+   `coverage/coverage.json` keys as `app/helpers/application_helper.rb` with `meta.root: "/rails"`,
+   not `/rails/app/…` as the Approach assumed. Its per-file shape (`coverage → {path: {lines:
+   […]}}`) is what Codecov's SimpleCov parser reads, so no path mapping is needed. User's choice:
+   keep simplecov 1.3. To change: the SimpleCov and `codecov.yml` paragraphs of the Approach (drop
+   `fixes: ["/rails/::"]`; decide whether `codecov.yml` is still needed at all); AC-4 check
+   `"/rails/app/` → repo-relative `"app/…"` keys; AC-6 check `codecov.yml has /rails/::` → removed
+   or replaced. Everything else in AC-4/AC-5 is green (`spec/smoke/skeleton.sh AC-4 AC-5` → 26
+   checks, 1 failed).
+2. **`bin/et up` picks a free port.** Port 3000 can be held by another local project (here a
+   `dwallet` container on `0.0.0.0:3000`). User's choice:
+   - `docker-compose.yml` publishes `"127.0.0.1:${ET_PORT:-3000}:3000"` (container port stays 3000);
+   - `bin/et up` without `ET_PORT` takes the first port in 3000…3009 where nothing listens
+     (`nc -z 127.0.0.1 <port>` fails), passes it to compose and prints `App: http://localhost:<port>`
+     after the services are healthy;
+   - `ET_PORT=<n> bin/et up` uses exactly that port and fails if it is taken (today's behaviour);
+   - all ten taken → exit 1 with a message naming the range.
+   To change: AC-3 (port-taken case → `up` starts on the next port and prints it; failure cases
+   move to an explicit taken `ET_PORT` and to "all ten taken"), AC-7 Quickstart wording (open the
+   URL `bin/et up` prints, usually `http://localhost:3000`), the `bin/et` and compose bullets of
+   the Approach, T2/T3/T7/T9. A check-then-bind race is accepted for local dev: `up` then fails
+   as it does today.
+
+Decided earlier, at the critique gate (2026-11-29, user: `ok`, all recommendations taken): keep
+`brakeman --ensure-latest` / `bundler-audit --update` in `check`; red proof on a throwaway draft
+PR `chore/ci-red-proof`; Codecov via OIDC first, `CODECOV_TOKEN` only as fallback.

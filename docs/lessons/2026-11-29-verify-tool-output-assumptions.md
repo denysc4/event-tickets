@@ -1,0 +1,21 @@
+# A spec assumed a tool's output format and nothing checked it before code
+
+**Context:** `/et-code 01-skeleton`, task T4 (light mode).
+
+**What happened:** the Approach said SimpleCov writes absolute container paths
+(`/rails/app/…`) into `coverage/coverage.json`, so `codecov.yml` needed `fixes: ["/rails/::"]`,
+and the AC-4 / AC-6 smoke checks were written against that. The installed simplecov 1.3.2 writes
+repo-relative paths (`app/…`, root in `meta.root`). `bin/et check` was green, but the AC-4 check
+was red for a reason that was not a bug, and the `codecov.yml` rule would have mapped nothing.
+`/et-code` stopped, and the spec went back to `/et-spec`.
+
+**Why:** the behaviour came from memory of an older simplecov (0.22 + `simplecov_json_formatter`).
+Neither critic could catch it: both read only the spec. In light mode the red proof cannot run
+against the real tool either, because nothing is installed yet. The spec already did the right
+thing once — "in T2, check that `gem env home` … points to `/usr/local/bundle`" — but did not do
+it for SimpleCov.
+
+**Change:** none to the pipeline yet. Candidate for `/et-review`: in the `/et-spec` checklist,
+every claim about a third-party tool's output or defaults that an AC or a config depends on is
+either marked "verify in T<n>" or verified against the installed version before the tests are
+written.
