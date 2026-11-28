@@ -1,6 +1,6 @@
 # Critique — 01-skeleton
 
-**Status:** approved (2026-11-29)
+**Status:** awaiting approval (revision 2; rounds 1–2 approved 2026-11-29)
 
 ## Round 1
 **plan-skeptic:** concerns · **plan-executor:** blocking (labelled `concerns`, but 5 majors ≥ 2 →
@@ -60,10 +60,73 @@
 | 21 | executor | ambiguity | Does a forwarded `CI=true` turn on the gate for focused runs? | accepted — yes, intended; ACs run with `CI` unset |
 | 22 | executor + skeptic | open q | Is the GitHub login really `denysc4`? | resolved — `gh api user` → `denysc4`; `denysc4/event-tickets` does not exist yet |
 
+## Round 3 — revision 2
+**plan-skeptic:** concerns (1 major) · **plan-executor:** blocking (labelled `concerns`, but 2
+majors ≥ 2 → `blocking` per pipeline.md) → re-run
+
+| # | Critic | Severity | Finding | Resolution |
+|---|---|---|---|---|
+| 1 | skeptic | major | `pg_isready` without `-h` probes the socket; on a fresh volume the init server is socket-only, so `db` can turn healthy before TCP works and `setup` fails at random (every CI run) | accepted — healthcheck `pg_isready -U postgres -h 127.0.0.1`, reason in Approach; T3a fixes the compose file (T2 fix-up) |
+| 2 | skeptic | minor | AC-3 unhealthy case passes falsely: `tailwind.css` from the happy path stays on the bind mount; "no container started" cases need a `down` first | accepted — both preconditions in AC-3 |
+| 3 | skeptic | minor | Printed `http://localhost:<P>` can reach another program on `::1`, which the `127.0.0.1` probe does not see | accepted — `up` prints `http://127.0.0.1:<P>`; AC-3, AC-7 and the Approach updated |
+| 4 | skeptic | minor | `docker compose port` output is trusted unchecked; empty `ET_PORT` undefined | accepted — parsed port validated, else falls through to the probe; empty `ET_PORT` = unset |
+| 5 | skeptic | minor | `spec_helper.rb` comment and `skeleton.sh` still describe the dropped `/rails/` + `codecov.yml` design and fixed port 3000 | accepted — T4 names the comment fix; `/et-tests` must rewrite the AC-3/AC-4/AC-6/AC-7 checks (see handoff) |
+| 6 | skeptic | open q | `--rmi all` also removes `postgres:17`, which another project may use, so the fresh-state `down` can fail | accepted — fresh state = `down -v` + `docker rmi event-tickets-dev` |
+| 7 | skeptic | open q | Codecov upload without `disable_search` may pick up `.resultset.json` | accepted — `disable_search: true` |
+| 8 | skeptic | open q | Bind error text on Docker Desktop not verified | accepted — AC-3 allows both strings; T9 confirms |
+| 9 | skeptic | open q | Fixed project name shares containers/volumes across checkouts and worktrees | → open question for the user |
+| 10 | executor | major | AC-5 coverage case not guaranteed to cross 90% | accepted — measured during critique: `CI=true bin/et rspec` → 10 / 10 lines; the case makes it 11 / 26 (~42%); numbers in AC-5 |
+| 11 | executor | major | AC-3 is a large manual matrix; T9's fresh state wipes the dev env mid-feature | accepted — AC-3 says the cases run from `spec/smoke/skeleton.sh`; T9 is last, after T6–T8, and says why |
+| 12 | executor | minor | Codecov badge may not serve an SVG before the first upload | accepted — AC-7 checked after T6a |
+| 13 | executor | minor | AC-8 "exactly the subcommand names" ambiguous | accepted — every `help` name appears as a backticked `bin/et <name>`, no extra name |
+| 14 | executor | minor | Port logic exceeds the roadmap step | rejected — the user's revision-2 decision (raised again in round 4, see Open questions) |
+| 15 | executor | minor | Reuse of a restarting/unhealthy `web`'s port unstated | accepted — stated as intended |
+| 16 | executor | minor | Generated `ci.yml` jobs (`scan_ruby`, …) could stay next to the new job | accepted — `ci.yml` rewritten whole, generated jobs named and removed |
+| 17 | executor | ambiguity | Codecov "page" = UI or API; "at most 120 s" timing | accepted — "web UI"; "within ~130 s" |
+| 18 | executor | ambiguity | T4/T5 unticked though implemented | accepted (round 4) — each says what is left |
+
+## Round 4 — revision 2, re-run
+**plan-skeptic:** LGTM (5 minors) · **plan-executor:** concerns (1 major) → not blocking, no
+further re-run
+
+| # | Critic | Severity | Finding | Resolution |
+|---|---|---|---|---|
+| 1 | executor | major | Port selection is the largest piece of the feature and not in the roadmap; simpler: `127.0.0.1::3000` + print `docker compose port` | not changed — the user's revision-2 decision; put to the user as an open question |
+| 2 | executor | minor | Tasks and commit history disagree (T4/T5 done in `efbfb89`) | accepted — T4/T5 say what is left |
+| 3 | executor | minor | AC-5 coverage snippet may fail rubocop first and never reach the coverage gate | accepted — exact snippet (`def smoke_uncovered`, 15 × `puts "line N"`) and the `==> rspec` header required |
+| 4 | executor | minor | Several assertions lack a check command | partly — `web` publish check = `docker ps --format '{{.Ports}}'`; the JSON-key and other commands are `/et-tests`' job in `skeleton.sh`; Codecov UI check stays manual (once) |
+| 5 | executor | minor | How the `css` command is "temporarily replaced" is unsaid; a failed script could leave the tracked compose file edited | accepted — override file in the scratchpad via `COMPOSE_FILE`, tracked file never edited; `bin/et` passes compose env vars through |
+| 6 | executor | minor | Root-owned files on the bind mount | accepted as stated risk — Approach "File ownership" line |
+| 7 | executor | minor | Fresh-state procedure is destructive, clone shares names | rejected — already covered (T9 last and why; AC header states the shared project name) |
+| 8 | executor | minor | `nc -lk` flags depend on the netcat flavour | accepted — AC-3 names macOS BSD `nc` (the dev host) |
+| 9 | executor | ambiguity | `<P>` computed by the same probe as `bin/et` would mirror its bugs | accepted — the smoke script uses `nc -z` |
+| 10 | executor | ambiguity | "Never touch Docker" untestable | accepted — failing `docker` stub first on `PATH` |
+| 11 | executor | ambiguity | AC-8 "no other `bin/et <name>`" vs `bin/et rails runner` | accepted — `<name>` = first word after `bin/et` |
+| 12 | executor | ambiguity | AC-6 "green" with `fail_ci_if_error: false` | accepted — green = job only; AC-6 needs T6a too |
+| 13 | executor | open q | Is the ~130 s unhealthy case worth it? `css` without `depends_on: db`? | rejected — runs once in T9 and is the only proof `--wait` fails; the watcher does not query the DB |
+| 14 | skeptic | minor | `bin/et help` and the `CLAUDE.md` row still say `http://localhost:3000` | accepted — AC-8 and T3a: no fixed app URL in either |
+| 15 | skeptic | minor | `ET_PORT` check: `08` (octal) and 20-digit overflow; boundaries untested | accepted — `^[1-9][0-9]{0,4}$` then `10#` range check, same for the parsed port; AC-3 adds `0`, `65536`, `08`, empty |
+| 16 | skeptic | minor | `actions/checkout@v4` older than the generated `@v6` (Node 20 retiring) | accepted — `@v6`; other action majors = current at T6, recorded in the Approach |
+| 17 | skeptic | minor | No `timeout-minutes` on the CI job | accepted — `timeout-minutes: 20` |
+| 18 | skeptic | minor | Probe prints `Connection refused` noise; `docker compose port` under `set -e` ends the script | accepted — `2>/dev/null` on the probe, `docker compose port` inside an `if`; AC-3: `up` prints nothing on stderr |
+| 19 | skeptic | open q | Shared project name across checkouts | → open question for the user (same as round 3 #9) |
+| 20 | skeptic | open q | "`<P>` held → higher port" contradicts the all-held case when `<P>` = 3009 | accepted — that case is skipped when `<P>` = 3009 |
+
 ## Conflicts for the user
 - _none_ — the critics did not contradict each other.
 
 ## Open questions for the user
+
+Revision 2 (this gate):
+- **Port selection scope** (executor, round 4 major): keep the revision-2 design (probe
+  3000–3009, reuse a running `web`'s port, `ET_PORT` override) or switch to `127.0.0.1::3000`
+  (Docker picks an ephemeral port) + print `docker compose port web 3000`. Recommendation: keep
+  — a stable URL across restarts; AC-3 covers the logic.
+- **Shared compose project name** (skeptic, rounds 3 and 4): every checkout or worktree shares
+  `event-tickets` containers and volumes. Recommendation: keep for step 1, record "one checkout
+  per machine" in ADR 0001's Consequences in T8, backlog a per-checkout project name.
+
+First gate (rounds 1–2, already decided):
 - **Accepted non-determinism in `check`:** `brakeman --ensure-latest` and `bundler-audit
   --update` can fail a PR with no code change (and need network). Recommendation: keep — that is
   what a security gate is for; Dependabot bumps the gems.
@@ -73,6 +136,6 @@
 - **Codecov via OIDC** with a `CODECOV_TOKEN` fallback that only you can add (repo secret).
   Recommendation: try OIDC first.
 
-## Decisions (2026-11-29)
+## Decisions — first gate (2026-11-29)
 User replied `ok`: the spec is approved and all three recommendations above are taken — keep the
 security-gate non-determinism, red proof on a throwaway draft PR, Codecov via OIDC first.
