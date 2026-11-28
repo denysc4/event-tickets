@@ -77,8 +77,10 @@ the compose project name `event-tickets`.
   build time, pinned by `Gemfile.lock`), PostgreSQL 17 (`postgres:17` image). The Ruby patch is
   pinned in two places — `.ruby-version` and `ARG RUBY_VERSION=4.0.x` in `Dockerfile.dev`
   (`FROM ruby:${RUBY_VERSION}-slim`) — and the smoke spec fails `check` when they differ. The
-  bootstrap command installs `'~> 8.1.0'`, so no version is hard-coded here; after T1 this line
-  is updated with the exact versions that were installed. **Fallback:** if a required gem
+  bootstrap command installs `'~> 8.1.0'`; installed in T1: **Ruby 4.0.10, Rails 8.1.4.1,
+  Bundler 4.0.20** (`rails new` already listed `x86_64-linux(-gnu)` and `aarch64-linux-gnu` in
+  `Gemfile.lock`, each with a `tailwindcss-ruby` platform gem, so no `--add-platform` was
+  needed). **Fallback:** if a required gem
   (`rspec-rails`, `simplecov`, `bundler-audit`, `tailwindcss-rails`, …) does not install or boot
   on Ruby 4.0, stop and ask the user — do not silently drop to Ruby 3.4.
 - **Bootstrap (one-off, the only raw `docker` command in this feature — `bin/et` does not exist
@@ -208,7 +210,7 @@ the compose project name `event-tickets`.
 
 Order: T1 → T2 → T3 → T4 → T5 → T6 → T7 → T8 → T9 (each needs the previous ones).
 
-- [ ] T1 Bootstrap the Rails 8.1 app on Ruby 4.0 in a one-off container (command above, with
+- [x] T1 Bootstrap the Rails 8.1 app on Ruby 4.0 in a one-off container (command above, with
   `--skip`); add linux platforms to `Gemfile.lock` and check `tailwindcss-ruby` resolves for
   both; delete `bin/ci` and `config/ci.rb` if generated; record the installed Ruby/Rails versions
   in the Approach — AC-1, AC-4
