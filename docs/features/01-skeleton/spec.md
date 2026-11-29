@@ -258,7 +258,10 @@ the compose project name `event-tickets`.
   never shows "cancelled"). `permissions: { id-token: write, contents: read }`. Steps:
   Action majors: the current ones at T6, recorded here like the gem versions — at least
   `actions/checkout@v6` (the generated file already uses it; v4 runs on the retiring Node 20).
-  1. `actions/checkout@v6`;
+  Used in T6 (latest releases on 2026-11-29): `actions/checkout@v7`, `docker/setup-buildx-action@v4`,
+  `docker/bake-action@v7`, `codecov/codecov-action@v7` — every input below exists in those
+  versions' `action.yml`.
+  1. `actions/checkout` (current major, ≥ v6);
   2. `docker/setup-buildx-action` (current major);
   3. `docker/bake-action` (current major, ≥ v6) with `source: .`, `files: docker-compose.yml`, `targets: web`,
      `load: true`, `set: |` `*.cache-from=type=gha` / `*.cache-to=type=gha,mode=max` — the
