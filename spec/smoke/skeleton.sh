@@ -5,17 +5,19 @@
 #   spec/smoke/skeleton.sh             AC-2 AC-4 AC-5 AC-6 AC-7 AC-8 (non-destructive)
 #   spec/smoke/skeleton.sh AC-2 AC-8   only these
 #   spec/smoke/skeleton.sh AC-1 AC-3   DESTRUCTIVE: resets to the spec's "fresh state" first —
-#                                      `docker compose down -v --rmi all` deletes the event-tickets
-#                                      containers, volumes (dev and test databases) and images,
-#                                      then runs the checks in a fresh `git clone` of HEAD
+#                                      `docker compose down -v` deletes the event-tickets
+#                                      containers and volumes (dev and test databases),
+#                                      `docker rmi event-tickets-dev` the dev image (postgres:17
+#                                      stays), then runs the checks in a fresh `git clone` of HEAD
 #   spec/smoke/skeleton.sh all         every AC
 #
+# AC-3 holds ports 3000-3009 with background `nc -lk` (macOS BSD nc) and kills them on exit.
 # AC-5 temporarily edits two files in the working copy and restores them on exit.
 # AC-6 and AC-7 need network, `gh`, the pushed PR and the closed red-proof PR (task T6).
 # Exit status: 0 when every check passes, 1 otherwise. Logs stay in $WORK on failure.
 
 set -uo pipefail
-unset CI RAILS_ENV
+unset CI RAILS_ENV ET_PORT COMPOSE_FILE
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$ROOT" || exit 1
@@ -39,7 +41,7 @@ MANUAL=""
 AC=""
 RC=0
 RESTORE=""
-NC_PID=""
+NC_PIDS=""
 CLONE=""
 FRESH=""
 SETUP_DONE=""
@@ -68,6 +70,7 @@ run() { local name=$1; shift; "$@" </dev/null >"$WORK/$name.out" 2>"$WORK/$name.
 runc() { local name=$1; shift; "$@" </dev/null >"$WORK/$name.log" 2>&1; RC=$?; }
 
 rc_is() { [ "$RC" -eq "$1" ]; }
+installed() { command -v "$1" >/dev/null; }
 rc_nonzero() { [ "$RC" -ne 0 ]; }
 has() { grep -q -- "$2" "$1"; }
 has_fixed() { grep -qF -- "$2" "$1"; }
@@ -120,7 +123,7 @@ inject_after() {
 
 cleanup() {
   restore_all
-  [ -n "$NC_PID" ] && kill "$NC_PID" 2>/dev/null
+  release_ports
   if [ -n "$CLONE" ] && [ -x "$CLONE/bin/et" ]; then (cd "$CLONE" && bin/et down) >/dev/null 2>&1; fi
   if [ "$FAILED" -eq 0 ]; then rm -rf "$WORK"; fi
 }
@@ -131,27 +134,70 @@ trap 'exit 130' INT TERM
 
 project_containers() { docker ps -q --filter "label=com.docker.compose.project=$PROJECT" "$@"; }
 healthy() { [ -n "$(project_containers --filter "label=com.docker.compose.service=$1" --filter health=healthy)" ]; }
-ports_of() { project_containers --filter "label=com.docker.compose.service=$1" --format '{{.Ports}}'; }
+# Not project_containers: `docker ps -q` ignores --format and prints ids.
+ports_of() { docker ps --filter "label=com.docker.compose.project=$PROJECT" --filter "label=com.docker.compose.service=$1" --format '{{.Ports}}'; }
+# web_on_loopback_only PORT — web publishes 127.0.0.1:PORT->3000 and nothing on 0.0.0.0 / [::]
 web_on_loopback_only() {
   local ports; ports=$(ports_of web)
-  printf '%s' "$ports" | grep -qF "127.0.0.1:3000->3000/tcp" && ! printf '%s' "$ports" | grep -qE "(0\.0\.0\.0|\[::\]):"
+  printf '%s' "$ports" | grep -qF "127.0.0.1:$1->3000/tcp" && ! printf '%s' "$ports" | grep -qE "(0\.0\.0\.0|\[::\]):"
 }
 db_unpublished() { local ports; ports=$(ports_of db); [ -n "$(project_containers --filter label=com.docker.compose.service=db)" ] && ! printf '%s' "$ports" | grep -qF -- "->"; }
 nothing_running() { [ -z "$(project_containers)" ]; }
 image_exists() { docker image inspect "$IMAGE" >/dev/null 2>&1; }
 image_missing() { ! image_exists; }
-up_returns_200() { [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 http://localhost:3000/up)" = 200 ]; }
-up_unreachable() { ! curl -fsS -o /dev/null --max-time 5 http://localhost:3000/up 2>/dev/null; }
+# up_returns_200 PORT / up_unreachable PORT — GET http://127.0.0.1:PORT/up
+up_returns_200() { [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://127.0.0.1:$1/up")" = 200 ]; }
+up_unreachable() { ! curl -fsS -o /dev/null --max-time 5 "http://127.0.0.1:$1/up" 2>/dev/null; }
 # db_answers LOG ENV — the runner line says ENV, event_tickets_ENV, PostgreSQL 17.x
 db_answers() { grep -qE "^$2 event_tickets_$2 17\.[0-9]" "$1"; }
 
-# Spec: "fresh state" = `docker compose down -v --rmi all` in the working copy, then a fresh
+# --- ports (AC-3) ------------------------------------------------------------------------------
+# Computed with `nc -z`, independently of bin/et's own probe (spec AC-3), so a bug in the probe
+# cannot hide behind the same bug here.
+
+listening() { nc -z 127.0.0.1 "$1" >/dev/null 2>&1; }
+# lowest_free — the lowest port in 3000-3009 on which nothing accepts a connection, or nothing
+lowest_free() { local p; for p in 3000 3001 3002 3003 3004 3005 3006 3007 3008 3009; do listening "$p" || { echo "$p"; return 0; }; done; return 1; }
+# free_port_other_than P — the first port in 3001-3009, not P, on which nothing listens
+free_port_other_than() { local q; for q in 3001 3002 3003 3004 3005 3006 3007 3008 3009; do [ "$q" = "$1" ] || listening "$q" || { echo "$q"; return 0; }; done; return 1; }
+# hold PORT — listen on 127.0.0.1:PORT in the background until release_ports. -k: a plain
+# `nc -l` exits after the first connection, which bin/et's probe makes.
+hold() {
+  local i
+  local pid
+  nc -lk 127.0.0.1 "$1" </dev/null >/dev/null 2>&1 &
+  pid=$!
+  NC_PIDS="$NC_PIDS $pid"
+  # Our nc must be alive too: something else listening (a Docker forward that lingers after
+  # `down`) would satisfy `listening` alone.
+  for i in 1 2 3 4 5 6 7 8 9 10; do listening "$1" && kill -0 "$pid" 2>/dev/null && return 0; sleep 0.2; done
+  return 1
+}
+# hold_all_free — hold every free port in 3000-3009 (ports other programs use count as held)
+hold_all_free() { local p; for p in 3000 3001 3002 3003 3004 3005 3006 3007 3008 3009; do listening "$p" || hold "$p" || return 1; done; }
+release_ports() {
+  local pid
+  for pid in $NC_PIDS; do kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; done
+  NC_PIDS=""
+}
+# printed_port NAME — the port in the last stdout line `App: http://127.0.0.1:<port>` of run NAME
+printed_port() { tail -n 1 "$WORK/$1.out" | sed -n 's|^App: http://127\.0\.0\.1:\([0-9][0-9]*\)$|\1|p'; }
+last_line_is_app_url() { [ "$(tail -n 1 "$WORK/$1.out")" = "App: http://127.0.0.1:$2" ]; }
+# no_probe_noise NAME — every stderr line of run NAME is a compose progress line. Compose writes
+# its progress (" Container event-tickets-web-1 Healthy") to stderr, so "nothing on stderr" can
+# only mean nothing from bin/et itself: no `Connection refused`, no /dev/tcp, no bash error.
+no_probe_noise() { ! grep -vE '^[[:space:]]*(Container|Network|Volume|Image)[[:space:]]' "$WORK/$1.err" | grep -q .; }
+# down_clean NAME — `bin/et down`, then nothing of this project runs (each port case starts so)
+down_clean() { runc "$1" bin/et down; nothing_running; }
+
+# Spec: "fresh state" = `docker compose down -v` in the working copy, then `docker rmi
+# event-tickets-dev` (postgres:17 stays: another local project may use it), then a fresh
 # `git clone` of the branch into a temporary directory. Done once per run.
 fresh_state() {
   [ -n "$FRESH" ] && return 0
   local saved_ac=$AC
   AC="fresh state"
-  printf '\n== fresh state (destructive: containers, volumes and images of %s)\n' "$PROJECT"
+  printf '\n== fresh state (destructive: containers, volumes and the dev image of %s)\n' "$PROJECT"
   # Guard: without our compose file, `docker compose` would search parent directories and could
   # tear down an unrelated project.
   if ! grep -q "^name: $PROJECT\$" docker-compose.yml 2>/dev/null; then
@@ -161,13 +207,17 @@ fresh_state() {
   if [ -n "$(git status --porcelain)" ]; then
     printf '  note    uncommitted changes are not in the clone; it tests HEAD only\n'
   fi
-  runc fresh-down docker compose -f "$ROOT/docker-compose.yml" down -v --rmi all
-  if ! rc_is 0; then fail "docker compose down -v --rmi all (log: $WORK/fresh-down.log)"; AC=$saved_ac; return 1; fi
+  runc fresh-down docker compose -f "$ROOT/docker-compose.yml" down -v
+  if ! rc_is 0; then fail "docker compose down -v (log: $WORK/fresh-down.log)"; AC=$saved_ac; return 1; fi
+  if image_exists; then
+    runc fresh-rmi docker rmi "$IMAGE"
+    if ! rc_is 0; then fail "docker rmi $IMAGE (log: $WORK/fresh-rmi.log)"; AC=$saved_ac; return 1; fi
+  fi
   CLONE="$WORK/clone"
   if ! git clone -q --branch "$(git rev-parse --abbrev-ref HEAD)" "$ROOT" "$CLONE"; then
     fail "git clone of HEAD into $CLONE"; CLONE=""; AC=$saved_ac; return 1
   fi
-  pass "fresh state: compose project removed, clone at $CLONE"
+  pass "fresh state: containers, volumes and $IMAGE removed, clone at $CLONE"
   FRESH=1; AC=$saved_ac
 }
 
@@ -175,6 +225,10 @@ fresh_state() {
 
 ac1() {
   start AC-1 "Setup from a fresh state"
+  # Regression guard for the T3a fix: a socket probe can report healthy during the image's
+  # socket-only init server, before web can reach db:5432. Too intermittent for setup to show.
+  check "db healthcheck probes over TCP (pg_isready -h 127.0.0.1)" \
+    grep -qE 'pg_isready.*"-h", *"127\.0\.0\.1"' "$ROOT/docker-compose.yml"
   fresh_state || return
   cd "$CLONE" || return
   need_bin_et || { cd "$ROOT"; return; }
@@ -248,55 +302,147 @@ ac3() {
     runc setup-3 bin/et setup
     check "precondition: bin/et setup exits 0 (log: $WORK/setup-3.log)" rc_is 0
   fi
-  check "precondition: nothing answers on localhost:3000" up_unreachable
+  local p
+  p=$(lowest_free)
+  if ! check "precondition: a free port in 3000-3009 (lowest: ${p:-none}; computed with nc -z)" test -n "$p"; then
+    cd "$ROOT"; return
+  fi
   check "tailwind.css is not built before up (setup does not build CSS)" \
     absent app/assets/builds/tailwind.css
 
-  runc up bin/et up
-  check "bin/et up exits 0 (log: $WORK/up.log)" rc_is 0
+  # Happy path. Separate streams: the App line is the last stdout line, stderr has no probe noise.
+  run up bin/et up
+  check "bin/et up exits 0 (log: $WORK/up.out, $WORK/up.err)" rc_is 0
   check "web is healthy when up returns" healthy web
   check "css is healthy when up returns" healthy css
-  check "web publishes only 127.0.0.1:3000 (dev error pages stay off the network)" web_on_loopback_only
+  check "last stdout line is 'App: http://127.0.0.1:$p' (got: '$(tail -n 1 "$WORK/up.out")')" \
+    last_line_is_app_url up "$p"
+  check "stderr has only compose progress, no probe noise (see $WORK/up.err)" no_probe_noise up
+  check "GET http://127.0.0.1:$p/up → 200" up_returns_200 "$p"
+  check "web publishes only 127.0.0.1:$p (dev error pages stay off the network)" web_on_loopback_only "$p"
   check "db publishes no port to the host" db_unpublished
-  check "GET http://localhost:3000/up → 200" up_returns_200
   check "app/assets/builds/tailwind.css exists and is non-empty (built by the css watcher)" \
     test -s app/assets/builds/tailwind.css
+
+  # A second up while the services run reuses web's port instead of probing past it.
+  run up-again bin/et up
+  check "second bin/et up exits 0 (log: $WORK/up-again.out, $WORK/up-again.err)" rc_is 0
+  check "second bin/et up prints the same port $p (got: '$(tail -n 1 "$WORK/up-again.out")')" \
+    last_line_is_app_url up-again "$p"
+
+  # A valid, free ET_PORT is used as is, and wins over reusing web's port (Approach: step 1
+  # before step 2). E is never 3000, so a bin/et that ignores ET_PORT cannot pass by accident.
+  local e
+  e=$(free_port_other_than "$p")
+  if check "precondition: a second free port E in 3001-3009 (E: ${e:-none})" test -n "$e"; then
+    run up-etport up_with_port "$e"
+    check "ET_PORT=$e: bin/et up exits 0 (log: $WORK/up-etport.out, $WORK/up-etport.err)" rc_is 0
+    check "ET_PORT=$e: last stdout line is 'App: http://127.0.0.1:$e' (got: '$(tail -n 1 "$WORK/up-etport.out")')" \
+      last_line_is_app_url up-etport "$e"
+    check "ET_PORT=$e: GET http://127.0.0.1:$e/up → 200" up_returns_200 "$e"
+    check "ET_PORT=$e: web publishes only 127.0.0.1:$e" web_on_loopback_only "$e"
+  fi
 
   runc down bin/et down
   check "bin/et down exits 0" rc_is 0
   check "no $PROJECT container is running after down" nothing_running
-  check "GET /up fails after down" up_unreachable
+  check "GET http://127.0.0.1:$p/up fails after down" up_unreachable "$p"
 
-  # Error case 1: port 3000 is taken.
-  nc -l 127.0.0.1 3000 >/dev/null 2>&1 &
-  NC_PID=$!
-  sleep 1
-  check "precondition: nc holds 127.0.0.1:3000" kill -0 "$NC_PID"
-  runc up-port-taken bin/et up
-  check "port taken: bin/et up exits non-zero (log: $WORK/up-port-taken.log)" rc_nonzero
-  check "port taken: failed on the port bind" \
-    grep -qiE "address already in use|port is already allocated" "$WORK/up-port-taken.log"
-  kill "$NC_PID" 2>/dev/null; wait "$NC_PID" 2>/dev/null; NC_PID=""
-  runc down-port bin/et down
-
-  # Error case 2: css never becomes healthy. Remove the CSS built above, or the healthcheck
-  # (`test -s tailwind.css`) would pass on the stale file.
-  rm -f app/assets/builds/tailwind.css
-  awk '/tailwindcss:watch/ { sub(/command:.*/, "command: [\"sleep\", \"infinity\"]") } { print }' \
-    docker-compose.yml >"$WORK/compose.tmp" && cat "$WORK/compose.tmp" >docker-compose.yml
-  if check "precondition: css command replaced by sleep infinity" has_fixed docker-compose.yml '["sleep", "infinity"]'; then
-    local t0=$SECONDS elapsed
-    runc up-unhealthy bin/et up
-    elapsed=$((SECONDS - t0))
-    check "css unhealthy: bin/et up exits non-zero (log: $WORK/up-unhealthy.log)" rc_nonzero
-    # The 120 s --wait-timeout is the upper bound; Docker may mark css unhealthy earlier
-    # (start_period 20 s + 15 retries × 2 s ≈ 50 s). Below 20 s it did not wait for health at all.
-    check "css unhealthy: up waited for health, bounded by the timeout (${elapsed}s in 20..150)" \
-      test "$elapsed" -ge 20 -a "$elapsed" -le 150
-  fi
-  git checkout -q -- docker-compose.yml
-  runc down-unhealthy bin/et down
+  ac3_port_cases "${e:-}"
+  ac3_unhealthy
   cd "$ROOT" || exit 1
+}
+
+# up_with_port PORT — `bin/et up` with ET_PORT=PORT (a function, so `run` can call it)
+up_with_port() { ET_PORT=$1 bin/et up; }
+
+# Each case starts with `bin/et down` (a failed bind leaves db/css running) and nothing of this
+# project listening. <P> is recomputed after each down: other projects' containers may come and
+# go during the run.
+ac3_port_cases() {
+  local e=$1 p got v
+
+  # <P> held → up picks a higher port. Skipped at 3009: the all-held case covers it.
+  check "<P> held: precondition: down, nothing of $PROJECT running" down_clean down-held
+  p=$(lowest_free)
+  if [ -n "$p" ] && [ "$p" -lt 3009 ]; then
+    if check "<P> held: precondition: nc holds 127.0.0.1:$p" hold "$p"; then
+      run up-held bin/et up
+      got=$(printed_port up-held)
+      check "<P> held: bin/et up exits 0 (log: $WORK/up-held.out, $WORK/up-held.err)" rc_is 0
+      check "<P> held: prints a port above $p (got: '${got:-none}')" test -n "$got" -a "${got:-0}" -gt "$p"
+      check "<P> held: GET http://127.0.0.1:${got:-?}/up → 200" up_returns_200 "${got:-0}"
+    fi
+    release_ports
+  else
+    manual "<P> held case skipped: <P> is ${p:-none} (the all-held case covers 3009)"
+  fi
+
+  # ET_PORT=E while E is held → the explicit choice is not second-guessed: compose's bind fails.
+  check "ET_PORT held: precondition: down, nothing of $PROJECT running" down_clean down-etport-held
+  if check "ET_PORT=${e:-none} held: precondition: nc holds 127.0.0.1:${e:-none}" hold "${e:-0}"; then
+    runc up-etport-held up_with_port "$e"
+    check "ET_PORT=$e held: bin/et up exits non-zero (log: $WORK/up-etport-held.log)" rc_nonzero
+    check "ET_PORT=$e held: output names the failed port bind" \
+      grep -qiE "address already in use|port is already allocated" "$WORK/up-etport-held.log"
+    # Docker Desktop says "Bind for 0.0.0.0:<port>" even for a 127.0.0.1 publish: match any host.
+    check "ET_PORT=$e held: the failed bind is on port $e, the one asked for" \
+      grep -qE "[0-9]:$e([^0-9]|\$)" "$WORK/up-etport-held.log"
+  fi
+  release_ports
+
+  # Invalid ET_PORT → rejected before compose runs.
+  for v in abc 0 65536 08; do
+    check "ET_PORT=$v: precondition: down, nothing of $PROJECT running" down_clean "down-etport-$v"
+    run "up-etport-$v" up_with_port "$v"
+    check "ET_PORT=$v: exits 1" rc_is 1
+    check "ET_PORT=$v: 'ET_PORT must be a port number (1-65535)' on stderr" \
+      has_fixed "$WORK/up-etport-$v.err" "ET_PORT must be a port number (1-65535)"
+    check "ET_PORT=$v: no $PROJECT container is started" nothing_running
+  done
+
+  # ET_PORT= (empty) acts as unset, as compose's ${ET_PORT:-3000} does.
+  check "ET_PORT= (empty): precondition: down, nothing of $PROJECT running" down_clean down-etport-empty
+  p=$(lowest_free)
+  run up-etport-empty up_with_port ""
+  check "ET_PORT= (empty): bin/et up exits 0 (log: $WORK/up-etport-empty.out, .err)" rc_is 0
+  check "ET_PORT= (empty): acts as unset, prints 'App: http://127.0.0.1:${p:-none}'" \
+    last_line_is_app_url up-etport-empty "${p:-none}"
+
+  # Every port in 3000-3009 held → no free port, nothing started.
+  check "all held: precondition: down, nothing of $PROJECT running" down_clean down-all-held
+  if check "all held: precondition: every port in 3000-3009 is held" hold_all_free; then
+    run up-all-held bin/et up
+    check "all held: exits 1" rc_is 1
+    check "all held: 'No free port in 3000-3009' on stderr" \
+      has_fixed "$WORK/up-all-held.err" "No free port in 3000-3009"
+    check "all held: stderr names ET_PORT" has_fixed "$WORK/up-all-held.err" "ET_PORT"
+    check "all held: no $PROJECT container is started" nothing_running
+  fi
+  release_ports
+  runc down-ports bin/et down
+}
+
+# css never becomes healthy → up fails at the 120 s --wait-timeout. Through a compose override in
+# $WORK (the tracked docker-compose.yml is never edited): `sleep infinity` builds no CSS, and a
+# 300 s start_period keeps css in `starting` instead of `unhealthy`. Otherwise --wait would
+# return after ~50 s (20 s start_period + 15 × 2 s), and the timeout would never be exercised.
+ac3_unhealthy() {
+  local override="$WORK/css-never-healthy.yml" t0 elapsed
+  printf 'services:\n  css:\n    command: ["sleep", "infinity"]\n    healthcheck:\n      start_period: 300s\n' >"$override"
+  check "css never healthy: precondition: down, nothing of $PROJECT running" down_clean down-unhealthy-pre
+  # The bind mount keeps the CSS built by the happy path; `test -s` would pass on it.
+  rm -f app/assets/builds/tailwind.css
+  t0=$SECONDS
+  runc up-unhealthy env COMPOSE_FILE="docker-compose.yml:$override" bin/et up
+  elapsed=$((SECONDS - t0))
+  check "css never healthy: bin/et up exits non-zero (log: $WORK/up-unhealthy.log)" rc_nonzero
+  check "css never healthy: not a port-bind failure" \
+    lacks "$WORK/up-unhealthy.log" "address already in use\|port is already allocated"
+  check "css never healthy: up returned at the 120 s wait timeout (${elapsed}s in 115..150)" \
+    test "$elapsed" -ge 115 -a "$elapsed" -le 150
+  check "css never healthy: tracked docker-compose.yml is unchanged" git diff --quiet -- docker-compose.yml
+  runc down-unhealthy env COMPOSE_FILE="docker-compose.yml:$override" bin/et down
 }
 
 ac4() {
@@ -310,12 +456,18 @@ ac4() {
     in_order "$WORK/check.log" "==> rubocop" "==> brakeman" "==> bundler-audit" "==> rspec"
   check "rspec: at least the 3 smoke examples, 0 failures, none pending" three_smoke_examples_green
   check "coverage/coverage.json written" test -s coverage/coverage.json
-  # eager_load under CI counts app/ files; container paths are what codecov.yml has to map.
-  # Container paths are what codecov.yml has to map to the repo root.
-  check "coverage.json has app/ files under /rails/" has_fixed coverage/coverage.json '"/rails/app/'
+  # Repo-relative keys are what lets Codecov match the files without a path fix (no codecov.yml).
+  if check "jq is installed (parses coverage.json)" installed jq; then
+    jq -r '.coverage | keys[]' coverage/coverage.json >"$WORK/coverage-keys" 2>"$WORK/coverage-keys.err"
+    check "coverage.json file keys include app/… files (see $WORK/coverage-keys)" grep -q '^app/' "$WORK/coverage-keys"
+    check "coverage.json file keys are repo-relative: none starts with /" lacks "$WORK/coverage-keys" '^/'
+  fi
+  check "spec_helper.rb comment no longer mentions codecov.yml or /rails/ paths" stale_comment_gone
   runc eager-load env CI=true RAILS_ENV=test bin/et rails runner 'puts "eager_load=#{Rails.application.config.eager_load}"'
   check "test env eager-loads when CI is set (log: $WORK/eager-load.log)" has_fixed "$WORK/eager-load.log" "eager_load=true"
 }
+
+stale_comment_gone() { lacks_fixed spec/spec_helper.rb "codecov.yml" && lacks_fixed spec/spec_helper.rb "/rails/"; }
 
 three_smoke_examples_green() {
   local summary count
@@ -359,6 +511,7 @@ ac5() {
   if check "case 3: uncovered method injected" has_fixed "$helper" "smoke_uncovered"; then
     runc fail-coverage bin/et check
     check "case 3: exits non-zero (log: $WORK/fail-coverage.log)" rc_nonzero
+    check "case 3: the chain reached rspec (rubocop-clean method)" has_fixed "$WORK/fail-coverage.log" "==> rspec"
     check "case 3: passed rubocop/brakeman/bundler-audit and all examples" \
       in_order "$WORK/fail-coverage.log" "==> rspec" " 0 failures"
     check "case 3: SimpleCov minimum-coverage message" \
@@ -385,11 +538,12 @@ stopped_after_rubocop() {
   lacks_fixed "$log" "==> brakeman" && lacks_fixed "$log" "==> bundler-audit" && lacks_fixed "$log" "==> rspec"
 }
 
-# 15 statement lines that no spec calls, written as \n-separated text for inject_after.
+# The spec's never-called method: 15 body lines of `puts "line N"`, written as \n-separated text
+# for inject_after. Baseline 10 / 10 lines → 11 / 26 (~42%).
 uncovered_method() {
-  local text="  def smoke_uncovered\n    value = 0" i
-  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13; do text="$text\n    value += $i"; done
-  printf '%s' "$text\n    value\n  end"
+  local text="  def smoke_uncovered" i
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do text="$text\n    puts \"line $i\""; done
+  printf '%s' "$text\n  end"
 }
 
 ac6() {
@@ -400,18 +554,25 @@ ac6() {
   # Parsed, not grepped: `pull_request` also appears in the concurrency expression. Psych reads
   # the `on:` key as true.
   runc ci-triggers bin/et rails runner \
-    'on = YAML.load_file(".github/workflows/ci.yml").then { |w| w["on"] || w[true] }; puts "pull_request=#{on.key?("pull_request")} push=#{Array(on.dig("push", "branches")).join(",")}"'
+    'on = YAML.load_file(".github/workflows/ci.yml").then { |w| w["on"] || w[true] }; puts "triggers=#{on.keys.map(&:to_s).sort.join(",")} push=#{on.fetch("push", {}).keys.sort.join(",")}:#{Array(on.dig("push", "branches")).join(",")}"'
+  # The whole line must match: no extra trigger (workflow_dispatch, schedule) and no extra
+  # push filter (tags, a second branch).
   check "triggers: pull_request and push to main only (log: $WORK/ci-triggers.log)" \
-    has_fixed "$WORK/ci-triggers.log" "pull_request=true push=main"
+    grep -qx "triggers=pull_request,push push=branches:main" "$WORK/ci-triggers.log"
   check "cancels superseded runs only for pull requests" has_fixed "$ci" "github.event_name == 'pull_request'"
   check "steps: bake (layer cache) → bin/et setup → bin/et check → Codecov" \
     in_order "$ci" "docker/bake-action@" "bin/et setup" "bin/et check" "codecov/codecov-action@"
   check "layer cache uses the GitHub Actions cache" has_fixed "$ci" "type=gha"
+  # Without load: true the cached image stays in buildx and bin/et setup rebuilds it uncached.
+  check "bake loads the image into Docker (load: true), so bin/et setup reuses it" has "$ci" 'load: *true'
+  check "bake builds the web target (tagged event-tickets-dev by compose)" has "$ci" 'targets: *web'
   check "uploads coverage/coverage.json" has_fixed "$ci" "coverage/coverage.json"
+  check "uploads only that file (disable_search: true, not .resultset.json)" has "$ci" 'disable_search: *true'
+  check "a rejected upload does not turn CI red (fail_ci_if_error: false)" has "$ci" 'fail_ci_if_error: *false'
   check "no native Ruby CI left (generated workflow replaced)" no_setup_ruby
-  check "codecov.yml maps /rails/ to the repo root" has_fixed codecov.yml '/rails/::'
+  check "no codecov.yml: the report paths already are repo paths" no_codecov_config
 
-  if ! check "gh is installed" command -v gh; then return; fi
+  if ! check "gh is installed" installed gh; then return; fi
   # Only the CI workflow counts: Codecov statuses must never turn the PR red (spec, Approach).
   run pr-checks gh pr checks "$FEATURE_BRANCH" --repo "$REPO" --json workflow,bucket \
     --jq '[.[] | select(.workflow == "CI")] | (length > 0 and all(.bucket == "pass"))'
@@ -434,6 +595,8 @@ ac6() {
 }
 
 no_setup_ruby() { ! grep -rq "ruby/setup-ruby" .github/workflows; }
+# Codecov reads its config from any of these names, in the root or in .github/
+no_codecov_config() { absent codecov.yml .codecov.yml codecov.yaml .codecov.yaml .github/codecov.yml .github/.codecov.yml .github/codecov.yaml .github/.codecov.yaml; }
 rc_is_0_and_empty() { rc_is 0 && empty "$WORK/$1.out"; }
 
 ac7() {
@@ -446,7 +609,7 @@ ac7() {
   check "Quickstart names Docker as the requirement" has_fixed README.md "Docker"
   check "Quickstart: bin/et setup" has_fixed README.md "bin/et setup"
   check "Quickstart: bin/et up" has_fixed README.md "bin/et up"
-  check "Quickstart: http://localhost:3000" has_fixed README.md "http://localhost:3000"
+  check "Quickstart: http://127.0.0.1:3000 (the URL bin/et up prints when 3000 is free)" has_fixed README.md "http://127.0.0.1:3000"
   check "links to docs/" has_fixed README.md "](docs/"
   check "CI badge URL returns 200 with an SVG" serves_svg "$CI_BADGE" ci-badge
   check "Codecov badge URL returns 200 with an SVG" serves_svg "$CODECOV_BADGE" codecov-badge
@@ -464,12 +627,17 @@ ac8() {
   need_bin_et || return
   run help-8 bin/et help
   awk '/^## Commands/ { f = 1; next } /^## / { f = 0 } f' CLAUDE.md >"$WORK/commands.md"
-  grep -o 'bin/et [a-z][a-z-]*' "$WORK/commands.md" | awk '{ print $2 }' | sort -u >"$WORK/claude-names"
+  # <name> = the first word after `bin/et` inside a backticked span (`bin/et rails runner '…'` → rails)
+  grep -o '`[^`]*`' "$WORK/commands.md" | grep -o 'bin/et [a-z][a-z-]*' | awk '{ print $2 }' | sort -u >"$WORK/claude-names"
   usage_names "$WORK/help-8.out" >"$WORK/help-names"
   check "CLAUDE.md Commands names exactly the subcommands of bin/et help (diff $WORK/claude-names $WORK/help-names)" \
     same_file "$WORK/claude-names" "$WORK/help-names"
   check "CLAUDE.md Commands says to run bin/et setup after pulling Gemfile changes" commands_mention_gemfile
   check "CLAUDE.md Commands no longer says 'Not available yet'" lacks_fixed "$WORK/commands.md" "Not available yet"
+  check "CLAUDE.md Commands mentions ET_PORT (the up port override)" has_fixed "$WORK/commands.md" "ET_PORT"
+  # The port varies (bin/et up prints it), so neither may name a host:port app URL.
+  check "CLAUDE.md Commands names no fixed app URL (e.g. http://localhost:3000)" no_fixed_url "$WORK/commands.md"
+  check "bin/et help names no fixed app URL" no_fixed_url "$WORK/help-8.out"
 
   check "project.md says Ruby 4.0" has_fixed docs/project.md "Ruby 4.0"
   check "project.md no longer says Ruby 3.4" lacks_fixed docs/project.md "Ruby 3.4"
@@ -486,6 +654,7 @@ ac8() {
   check "ADR 0001 is accepted" grep -q '^\*\*Status:\*\* accepted' docs/adr/0001-docker-everywhere-via-bin-et.md
 }
 
+no_fixed_url() { ! grep -qE '(localhost|127\.0\.0\.1|0\.0\.0\.0):[0-9]' "$1"; }
 commands_mention_gemfile() { has_fixed "$WORK/commands.md" "Gemfile" && has_fixed "$WORK/commands.md" "bin/et setup"; }
 
 # bullet NAME — the "- **NAME…" bullet of docs/project.md with its continuation lines

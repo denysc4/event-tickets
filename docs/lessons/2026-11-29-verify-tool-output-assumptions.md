@@ -15,6 +15,13 @@ against the real tool either, because nothing is installed yet. The spec already
 thing once — "in T2, check that `gem env home` … points to `/usr/local/bundle`" — but did not do
 it for SimpleCov.
 
+**Second occurrence** (`/et-tests 01-skeleton`, revision 2): AC-3 says "`up` prints nothing on
+stderr (no probe noise)". `docker compose up -d --wait` writes its progress
+(` Container event-tickets-db-1 Healthy`) to stderr, which a one-line run showed. Both critics
+passed the AC over two rounds. The smoke check tests what the parenthesis means instead: every
+stderr line of `up` is a compose progress line. Found only because the test stage ran the tool
+before writing the check.
+
 **Change:** none to the pipeline yet. Candidate for `/et-review`: in the `/et-spec` checklist,
 every claim about a third-party tool's output or defaults that an AC or a config depends on is
 either marked "verify in T<n>" or verified against the installed version before the tests are
