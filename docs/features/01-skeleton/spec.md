@@ -4,8 +4,8 @@
 gets a running Rails 8.1 app on Postgres 17 with RSpec, RuboCop, Brakeman, bundler-audit and a
 CI that runs the same checks — with no Ruby on the host.
 **Roadmap step:** [1 — Skeleton](../../roadmap.md)
-**Status:** approved (revision 2, 2026-11-29: SimpleCov paths, free port for `bin/et up`;
-critique rounds 3–4 applied; approved at the second gate 2026-11-29)
+**Status:** draft (revision 3, 2026-11-29: AC-3 stderr wording. Revision 2 — SimpleCov paths,
+free port for `bin/et up`, critique rounds 3–4 — was approved at the second gate 2026-11-29)
 **Mode:** light (smoke checks instead of feature tests, see [pipeline.md](../../pipeline.md#light-mode-roadmap-step-1-only))
 **ADR:** [0001 — Develop and run CI inside Docker through `bin/et`](../../adr/0001-docker-everywhere-via-bin-et.md)
 
@@ -39,7 +39,9 @@ the compose project name `event-tickets`.
   `css` are healthy and its last stdout line is `App: http://127.0.0.1:<P>`. Then
   `curl -fsS http://127.0.0.1:<P>/up` returns 200, `web` publishes only `127.0.0.1:<P>`
   (`docker ps --format '{{.Ports}}'` for `web` shows `127.0.0.1:<P>->3000/tcp` and no
-  `0.0.0.0` / `[::]` binding), `up` prints nothing on stderr (no probe noise), and
+  `0.0.0.0` / `[::]` binding), every stderr line of `up` is a compose progress line
+  (`Container …`, `Network …`, `Volume …`, `Image …` — compose writes its progress to stderr)
+  and none comes from `bin/et` itself (no `Connection refused` or other probe noise), and
   `app/assets/builds/tailwind.css` exists and is non-empty (built by the `css` watcher —
   `setup` does not build CSS, so the file can come only from the watcher). A second `bin/et up`
   while the services run exits 0 and prints the same `<P>`. After `bin/et down` no
@@ -368,7 +370,13 @@ were implemented before T3a was added — commit `efbfb89` — and are ticked on
 
 ## Open questions
 
-- _none_. Decided at the second critique gate (2026-11-29, user: `ok`, both recommendations
+- _none_. Revision 3 (2026-11-29, decided by the user after `/et-tests` revision 2 flagged it as
+  a spec deviation): AC-3's "`up` prints nothing on stderr" could not pass —
+  `docker compose up -d --wait` writes its progress lines to stderr. AC-3 now allows exactly
+  those lines and nothing from `bin/et`, which is what `no_probe_noise` in
+  `spec/smoke/skeleton.sh` already checks. Not chosen: `bin/et up` sending compose's stderr to
+  stdout, which would hide compose errors from stderr. No code or task change.
+- Decided at the second critique gate (2026-11-29, user: `ok`, both recommendations
   taken):
   - **Port selection:** keep the revision-2 design (probe 3000–3009, reuse a running `web`'s
     port, `ET_PORT` override) instead of `127.0.0.1::3000` + `docker compose port`: the URL
