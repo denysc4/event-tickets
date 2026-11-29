@@ -52,6 +52,7 @@ CLONE=""
 FRESH=""
 SETUP_DONE=""
 OTHER_USED=""
+ONEOFF_PID=""
 
 # --- reporting ---------------------------------------------------------------------------------
 
@@ -133,6 +134,7 @@ cleanup() {
   release_ports
   if [ -n "$CLONE" ] && [ -x "$CLONE/bin/et" ]; then (cd "$CLONE" && bin/et down) >/dev/null 2>&1; fi
   if [ -n "$OTHER_USED" ]; then remove_other_project; fi
+  stop_oneoffs
   if [ "$FAILED" -eq 0 ]; then rm -rf "$WORK"; fi
 }
 trap cleanup EXIT
@@ -289,6 +291,8 @@ ac2() {
   check "help: exit 0" rc_is 0
   check "help: usage on stdout lists exactly: $SUBCOMMANDS (see $WORK/names.diff)" same_names "$WORK/help.out"
   check "help: nothing on stderr" empty "$WORK/help.err"
+  # Spec revision 4 (T8b): up takes compose flags only, no service names.
+  check "help: up is listed as 'up [flags]'" grep -q '^  up \[flags\] ' "$WORK/help.out"
 
   run noargs env PATH="$stub:$PATH" bin/et
   check "no arguments: exit 1" rc_is 1
@@ -379,6 +383,10 @@ ac3() {
   ac3_unhealthy
   ac3_no_healthcheck
   ac3_web_no_healthcheck
+  ac3_still_starting
+  ac3_now_unhealthy
+  ac3_ps_fails
+  ac3_oneoff_running
   cd "$ROOT" || exit 1
 }
 
@@ -527,6 +535,7 @@ ac3_unhealthy() {
   runc up-unhealthy env COMPOSE_FILE="docker-compose.yml:$override" bin/et up
   elapsed=$((SECONDS - t0))
   check "css never healthy: bin/et up exits non-zero (log: $WORK/up-unhealthy.log)" rc_nonzero
+  check "css never healthy: no 'App:' line (stdout and stderr of up)" lacks_fixed "$WORK/up-unhealthy.log" "App:"
   check "css never healthy: not a port-bind failure" \
     lacks "$WORK/up-unhealthy.log" "address already in use\|port is already allocated"
   check "css never healthy: up returned at the 120 s wait timeout (${elapsed}s in 115..150)" \
@@ -535,10 +544,13 @@ ac3_unhealthy() {
   runc down-unhealthy env COMPOSE_FILE="docker-compose.yml:$override" bin/et down
 }
 
-# css has no healthcheck → compose counts a running container as ready, so `--wait` returns 0
-# at once. bin/et up must still refuse: AC-3 "returns only after both web and css are healthy".
-# The deterministic form of the compose wait-timeout exit 0 seen once in five runs (test plan,
-# "Compose wait timeout"); the decision to check health after compose is spec revision 4, T8b.
+# Post-check cases (spec revision 4, T8b): compose returns 0 while a service is not healthy —
+# deterministic ways into the state the compose wait-timeout exit 0 (1 in 5 runs, test plan
+# "Compose wait timeout") reaches by chance. bin/et up must refuse: AC-3 "returns only after
+# both web and css are healthy".
+#
+# css has no healthcheck → compose counts the running container as ready and --wait returns 0
+# at once; its Health is empty.
 ac3_no_healthcheck() {
   local override="$WORK/css-no-healthcheck.yml"
   printf 'services:\n  css:\n    command: ["sleep", "infinity"]\n    healthcheck:\n      disable: true\n' >"$override"
@@ -547,6 +559,8 @@ ac3_no_healthcheck() {
   check "css without healthcheck: bin/et up exits 1 (log: $WORK/up-nohc.out, $WORK/up-nohc.err)" rc_is 1
   check "css without healthcheck: 'css is not healthy' on stderr" has_fixed "$WORK/up-nohc.err" "css is not healthy"
   check "css without healthcheck: no 'App:' line on stdout" lacks_fixed "$WORK/up-nohc.out" "App:"
+  # Spec: the stack is left running for `bin/et logs`; bin/et down stops it.
+  check "css without healthcheck: the stack is left running after the failed up" all_services_running
   check "css without healthcheck: tracked docker-compose.yml is unchanged" git diff --quiet -- docker-compose.yml
   runc down-nohc env COMPOSE_FILE="docker-compose.yml:$override" bin/et down
 }
@@ -556,12 +570,115 @@ ac3_no_healthcheck() {
 ac3_web_no_healthcheck() {
   local override="$WORK/web-no-healthcheck.yml"
   printf 'services:\n  web:\n    healthcheck:\n      disable: true\n' >"$override"
+  local p
   check "web without healthcheck: precondition: down, nothing of $PROJECT running" down_clean down-webnohc-pre
-  run up-webnohc env COMPOSE_FILE="docker-compose.yml:$override" bin/et up
-  check "web without healthcheck: bin/et up exits 1 (log: $WORK/up-webnohc.out, $WORK/up-webnohc.err)" rc_is 1
+  # Through ET_PORT (port step 1), so the post-check is seen on that branch too; the other cases
+  # take step 3 (probe) and ac3_now_unhealthy step 2 (reuse).
+  p=$(lowest_free)
+  run up-webnohc env COMPOSE_FILE="docker-compose.yml:$override" ET_PORT="${p:-3009}" bin/et up
+  check "web without healthcheck (ET_PORT=${p:-3009}): bin/et up exits 1 (log: $WORK/up-webnohc.out, $WORK/up-webnohc.err)" rc_is 1
   check "web without healthcheck: 'web is not healthy' on stderr" has_fixed "$WORK/up-webnohc.err" "web is not healthy"
   check "web without healthcheck: no 'App:' line on stdout" lacks_fixed "$WORK/up-webnohc.out" "App:"
   runc down-webnohc env COMPOSE_FILE="docker-compose.yml:$override" bin/et down
+}
+
+# Both web and css sleep with their real probes and a 300 s start period, so both stay
+# `starting`; --wait=false (after --wait in bin/et's compose call, the last one wins) makes
+# compose return 0 at once. Covers the `starting` branch that the no-healthcheck cases miss.
+ac3_still_starting() {
+  local override="$WORK/still-starting.yml"
+  printf 'services:\n  web:\n    command: ["sleep", "infinity"]\n    healthcheck:\n      start_period: 300s\n  css:\n    command: ["sleep", "infinity"]\n    healthcheck:\n      start_period: 300s\n' >"$override"
+  check "still starting: precondition: down, nothing of $PROJECT running" down_clean down-starting-pre
+  # The CSS from the cases above would pass css's `test -s` probe.
+  rm -f app/assets/builds/tailwind.css
+  run up-starting env COMPOSE_FILE="docker-compose.yml:$override" bin/et up --wait=false
+  check "still starting: bin/et up --wait=false exits 1 (log: $WORK/up-starting.out, $WORK/up-starting.err)" rc_is 1
+  check "still starting: 'web is not healthy' on stderr (web is checked first)" \
+    has_fixed "$WORK/up-starting.err" "web is not healthy"
+  check "still starting: only the first failure is reported (no 'css is not healthy')" \
+    lacks_fixed "$WORK/up-starting.err" "css is not healthy"
+  check "still starting: no 'App:' line on stdout" lacks_fixed "$WORK/up-starting.out" "App:"
+  runc down-starting env COMPOSE_FILE="docker-compose.yml:$override" bin/et down
+}
+
+# css turns `unhealthy` (a probe that always fails, one retry), web is healthy, and a second
+# `up --wait=false` on the running stack makes compose return 0 without touching it. Covers the
+# `unhealthy` branch (a post-check matching the substring "healthy" would pass every other case)
+# and port step 2 (web's port is reused).
+css_unhealthy_web_healthy() {
+  [ -n "$(project_containers --filter label=com.docker.compose.service=css --filter health=unhealthy)" ] && healthy web
+}
+ac3_now_unhealthy() {
+  local override="$WORK/css-unhealthy.yml" i
+  printf 'services:\n  css:\n    command: ["sleep", "infinity"]\n    healthcheck:\n      test: ["CMD", "false"]\n      start_period: 0s\n      interval: 1s\n      retries: 1\n' >"$override"
+  check "now unhealthy: precondition: down, nothing of $PROJECT running" down_clean down-unh-pre
+  rm -f app/assets/builds/tailwind.css
+  # The first up fails on css (compose --wait sees it unhealthy); its result is not the point.
+  run up-unh-first env COMPOSE_FILE="docker-compose.yml:$override" bin/et up
+  for i in $(seq 1 60); do css_unhealthy_web_healthy && break; sleep 1; done
+  if check "now unhealthy: precondition: css is unhealthy and web healthy (60 s)" css_unhealthy_web_healthy; then
+    run up-unh env COMPOSE_FILE="docker-compose.yml:$override" bin/et up --wait=false
+    check "now unhealthy: bin/et up --wait=false on the running stack exits 1 (log: $WORK/up-unh.out, $WORK/up-unh.err)" rc_is 1
+    check "now unhealthy: 'css is not healthy' on stderr" has_fixed "$WORK/up-unh.err" "css is not healthy"
+    check "now unhealthy: web, which is healthy, is not reported" lacks_fixed "$WORK/up-unh.err" "web is not healthy"
+    check "now unhealthy: no 'App:' line on stdout" lacks_fixed "$WORK/up-unh.out" "App:"
+  fi
+  runc down-unh env COMPOSE_FILE="docker-compose.yml:$override" bin/et down
+}
+
+# A `docker` wrapper first on PATH fails every `docker compose … ps …` call and passes the rest
+# to the real binary. Spec: the post-check's `ps` sits inside `|| h=""`, so a failing ps still
+# reaches the message instead of ending bin/et silently under set -e.
+ac3_ps_fails() {
+  local wrap="$WORK/ps-fails" real
+  real=$(command -v docker)
+  mkdir -p "$wrap"
+  cat >"$wrap/docker" <<WRAP
+#!/bin/sh
+if [ "\$1" = compose ]; then
+  for a in "\$@"; do [ "\$a" = ps ] && exit 1; done
+fi
+exec "$real" "\$@"
+WRAP
+  chmod +x "$wrap/docker"
+  check "ps fails: precondition: down, nothing of $PROJECT running" down_clean down-psfail-pre
+  run up-psfail env PATH="$wrap:$PATH" bin/et up
+  check "ps fails: bin/et up exits 1 (log: $WORK/up-psfail.out, $WORK/up-psfail.err)" rc_is 1
+  check "ps fails: 'web is not healthy' on stderr (the failure reaches the message)" \
+    has_fixed "$WORK/up-psfail.err" "web is not healthy"
+  check "ps fails: no 'App:' line on stdout" lacks_fixed "$WORK/up-psfail.out" "App:"
+  runc down-psfail bin/et down
+}
+
+oneoff_running() { [ -n "$(project_containers --filter label=com.docker.compose.oneoff=True)" ]; }
+# stop_oneoffs — remove this project's one-off containers and the background `compose run`
+stop_oneoffs() {
+  local ids
+  ids=$(docker ps -aq --filter "label=com.docker.compose.project=$PROJECT" --filter label=com.docker.compose.oneoff=True 2>/dev/null)
+  if [ -n "$ids" ]; then docker rm -f $ids >/dev/null 2>&1; fi
+  if [ -n "$ONEOFF_PID" ]; then kill "$ONEOFF_PID" 2>/dev/null; wait "$ONEOFF_PID" 2>/dev/null; ONEOFF_PID=""; fi
+}
+
+# A one-off web (what bin/et rails/console/check start) inherits web's healthcheck and stays
+# `starting`. On Compose v5.0.2 plain `ps web` does not list it, `ps -a` does: the post-check
+# must use plain ps, or `up` fails a healthy stack while a console is open. A regression guard:
+# green on today's bin/et, red for a T8b that uses `ps -a`.
+ac3_oneoff_running() {
+  local i
+  check "one-off running: precondition: down, nothing of $PROJECT running" down_clean down-oneoff-pre
+  # sleep infinity: a one-off that exits during a slow `up` would let a `ps -a` post-check pass.
+  docker compose run --rm -T web sleep infinity </dev/null >"$WORK/oneoff.log" 2>&1 &
+  ONEOFF_PID=$!
+  for i in $(seq 1 60); do oneoff_running && break; sleep 1; done
+  if check "one-off running: precondition: a one-off web container runs (log: $WORK/oneoff.log)" oneoff_running; then
+    run up-oneoff bin/et up
+    check "one-off running: bin/et up exits 0 (log: $WORK/up-oneoff.out, $WORK/up-oneoff.err)" rc_is 0
+    check "one-off running: last stdout line is an App URL (got: '$(tail -n 1 "$WORK/up-oneoff.out")')" \
+      test -n "$(printed_port up-oneoff)"
+    check "one-off running: the one-off still ran when up returned (the case tested something)" oneoff_running
+  fi
+  stop_oneoffs
+  runc down-oneoff bin/et down
 }
 
 ac4() {

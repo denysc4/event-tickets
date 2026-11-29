@@ -1,7 +1,8 @@
 # Test plan — 01-skeleton
 
-**Status:** red (revision 3 — spec revision 3: AC-3 project name case, `COMPOSE_PROJECT_NAME`
-unset, AC-3 stderr wording. Revision 2 — spec revision 2: repo-relative coverage paths, no
+**Status:** red (revision 4 — spec revision 4: `bin/et up` health post-check, T8b, four AC-3
+post-check cases, `up [flags]`. Revision 3 — spec revision 3: AC-3 project name case,
+`COMPOSE_PROJECT_NAME` unset, AC-3 stderr wording. Revision 2 — spec revision 2: repo-relative coverage paths, no
 `codecov.yml`, free port for `bin/et up`)
 **Mode:** light — smoke checks from the host shell instead of feature specs
 ([pipeline.md](../../pipeline.md#light-mode-roadmap-step-1-only))
@@ -64,24 +65,24 @@ chosen: the spec does not ask for it. Recorded as a second occurrence in
 
 ## AC → checks
 
-Revision 3. T1–T8 are built (commits `f6e9436`…`9ca482a`). T8a (`bin/et` unsets
-`COMPOSE_PROJECT_NAME`), T9 and the new health post-check are not built. The post-check is the
-user's decision A of 2026-11-30, see *Compose wait timeout*, and goes in as T8b in spec revision
-4. So the red checks are the project name case (T8a) and the two no-healthcheck cases (T8b).
+Revision 4. T1–T8 are built (commits `f6e9436`…`9ca482a`). T8a (`bin/et` unsets
+`COMPOSE_PROJECT_NAME`), T8b (the health post-check and `up [flags]`, spec revision 4) and T9
+are not. So the red checks are the project name case (T8a), the five post-check cases and the
+`up [flags]` help line (T8b), plus the unhealthy case whenever compose exits 0 at the timeout.
 The rest is green and stays as regression guards. Light mode on the first run (`af1d4f5`) had all 8 ACs red before the skeleton existed. The revision-2
 red run (`96023a0`) had 71 of 198 checks red for T3a–T8.
 
 | AC | Spec | Level | Red reason |
 |---|---|---|---|
-| AC-1 | spec/smoke/skeleton.sh:234 (`ac1`) | smoke, fresh clone | **green** (T1–T3a built). The new `RAILS_ENV=test bin/et setup` checks (:264–:276) are a regression guard: `bin/et setup` has named `RAILS_ENV=development` since T3 (`8959dc2`). Shown able to fail, see *Harness self-check* |
-| AC-2 | spec/smoke/skeleton.sh:280 (`ac2`) | smoke | **green** (T3 built) |
-| AC-3 | spec/smoke/skeleton.sh:322 (`ac3`), :391 (`ac3_port_cases`), :480 (`ac3_project_name`), :520 (`ac3_unhealthy`), :542 (`ac3_no_healthcheck`), :556 (`ac3_web_no_healthcheck`) | smoke, fresh clone | **red, 13 checks.** *Project name case, 7* (expected: T8a missing): `bin/et` passes `COMPOSE_PROJECT_NAME` on to compose. With `et-smoke-other` exported, `up` creates `et-smoke-other_default`, `et-smoke-other_{bundle,pgdata}` and `et-smoke-other-{db,web,css}-1`. The new, empty bundle volume fails the `css` mount (`failed to mkdir …/et-smoke-other_bundle/_data/ruby: file exists`), so `up` exits 1, nothing runs under `event-tickets`, and `et-smoke-other` containers exist (`Created`). The second `up` while the stack runs also goes to `et-smoke-other` (`container et-smoke-other-web-1 is unhealthy`) and prints no port. `rails runner` runs under `et-smoke-other` too and fails with `Database not found` (fresh `et-smoke-other_pgdata`), leaving its containers behind. *css without healthcheck, 3, and web without healthcheck, 3* (expected: T8b missing): compose returns 0 as soon as the other services are ready (it even prints `Container event-tickets-css-1 Healthy` for a container with no healthcheck), and `bin/et up` exits 0 and prints `App: http://127.0.0.1:3002`. The unhealthy (timeout) case is green in this run but exited 0 once in five, see *Compose wait timeout*. Port cases, happy path and stderr are green (T3a built) |
-| AC-4 | spec/smoke/skeleton.sh:567 (`ac4`) | smoke | **green** (T4/T5 built) |
+| AC-1 | spec/smoke/skeleton.sh:236 (`ac1`) | smoke, fresh clone | **green** (T1–T3a built). The new `RAILS_ENV=test bin/et setup` checks (:266–:278) are a regression guard: `bin/et setup` has named `RAILS_ENV=development` since T3 (`8959dc2`). Shown able to fail, see *Harness self-check* |
+| AC-2 | spec/smoke/skeleton.sh:282 (`ac2`) | smoke | **red, 1 check**: `bin/et help` lists `up [args]`, not `up [flags]` (expected: T8b missing). The rest is green (T3 built) |
+| AC-3 | spec/smoke/skeleton.sh:326 (`ac3`), :399 (`ac3_port_cases`), :488 (`ac3_project_name`), :528 (`ac3_unhealthy`), :554 (`ac3_no_healthcheck`), :570 (`ac3_web_no_healthcheck`), :588 (`ac3_still_starting`), :611 (`ac3_now_unhealthy`), :632 (`ac3_ps_fails`), :666 (`ac3_oneoff_running`) | smoke, fresh clone | **red, 24 checks.** *Project name case, 7* (expected: T8a missing): `bin/et` passes `COMPOSE_PROJECT_NAME` on to compose. With `et-smoke-other` exported, `up` creates `et-smoke-other_default`, `et-smoke-other_{bundle,pgdata}` and `et-smoke-other-{db,web,css}-1`. The new, empty bundle volume fails the `css` mount (`failed to mkdir …/et-smoke-other_bundle/_data/ruby: file exists`), so `up` exits 1, nothing runs under `event-tickets`, and `et-smoke-other` containers exist (`Created`). The second `up` also goes to `et-smoke-other` and prints no port. `rails runner` fails there with `Database not found`. *Post-check cases, 15* (expected: T8b missing): css without healthcheck 3, web without healthcheck via `ET_PORT` 3, still starting 3, now unhealthy 3, ps fails 3. Compose returns 0, and `bin/et up` exits 0 and prints `App: http://127.0.0.1:3002`: at once, after `--wait=false` (~2 s, `Starting`/`Started`), on the running stack with `css` `unhealthy`, or with every `compose ps` failing. *Unhealthy case, 2 in this run* (exit and no `App:`): compose exited 0 at the timeout again, see *Compose wait timeout*; T8b turns it green. Green: the one-off guard, "left running", "first failure only", "web not reported", the port cases, the happy path and stderr (T3a built) |
+| AC-4 | spec/smoke/skeleton.sh:684 (`ac4`) | smoke | **green** (T4/T5 built) |
 | AC-4 | spec/requests/health_spec.rb:4, spec/smoke/environment_spec.rb:4, :10 | request / RSpec smoke | **green**, run by `bin/et check` |
-| AC-5 | spec/smoke/skeleton.sh:599 (`ac5`) | smoke | **green** (T5 built) |
-| AC-6 | spec/smoke/skeleton.sh:668 (`ac6`) | smoke + `gh` | **green** (T6/T6a built); manual: the Codecov page |
-| AC-7 | spec/smoke/skeleton.sh:721 (`ac7`) | smoke + network | **green** (T7 built); manual: the pitch |
-| AC-8 | spec/smoke/skeleton.sh:744 (`ac8`) | smoke | **green** (T3a/T8 built) |
+| AC-5 | spec/smoke/skeleton.sh:716 (`ac5`) | smoke | **green** (T5 built) |
+| AC-6 | spec/smoke/skeleton.sh:785 (`ac6`) | smoke + `gh` | **green** (T6/T6a built); manual: the Codecov page |
+| AC-7 | spec/smoke/skeleton.sh:838 (`ac7`) | smoke + network | **green** (T7 built); manual: the pitch |
+| AC-8 | spec/smoke/skeleton.sh:861 (`ac8`) | smoke | **green** (T3a/T8 built) |
 
 Red runs on 2026-11-30, each from a real fresh state (`down -v`, `docker rmi
 event-tickets-dev`, rebuild in a clone):
@@ -107,6 +108,25 @@ event-tickets-dev`, rebuild in a clone):
   AC-3 had 13: project name 7 (T8a), css without healthcheck 3 and web without healthcheck 3
   (T8b). The unhealthy case exited non-zero at 123 s, and 0 containers and 0 volumes of
   `et-smoke-other` were left. AC-2 and AC-4–AC-8 are unchanged since the `all` run: 0 failures.
+- Revision 4 (spec revision 4 approved) added `ac3_still_starting`, `ac3_oneoff_running`, the
+  unhealthy case's no-`App:` check and AC-2's `up [flags]` check.
+  `spec/smoke/skeleton.sh all` → **`237 checks, 17 failed`**, exit 1. Per AC:
+  1 / 1 / 16 / 0 / 0 / 0 / 0 / 0. AC-2: `up [flags]` (T8b). AC-3: project name 7 (T8a), post-check
+  cases 9 (T8b). The one-off case was green, as a guard should be today: its `compose run`
+  container was up and `bin/et up` printed `App: http://127.0.0.1:3002`. The unhealthy case
+  exited non-zero at 123 s with no `App:` line. Afterwards 0 containers and 0 volumes of
+  `et-smoke-other` and 0 one-off containers were left.
+- Skeptic round 1 (revision 4) added `ac3_now_unhealthy`, `ac3_ps_fails`, `ET_PORT` on the web
+  case, "first failure only", "left running", and `sleep infinity` plus a re-check for the
+  one-off. `spec/smoke/skeleton.sh AC-2 AC-3` → **`158 checks, 25 failed`**, exit 1. AC-2: 1
+  (T8b). AC-3: 24, which is project name 7 (T8a), post-check cases 15 (T8b) and the unhealthy
+  case 2. In that run compose exited **0** at the timeout again (no `application not healthy`
+  line, `App:` printed), so the new no-`App:` check caught it. That makes it about 2 in 7
+  observations. *Now unhealthy* reached its state: `css` `unhealthy` and `web` healthy within
+  60 s; the first `up` failed with `container event-tickets-css-1 is unhealthy`, and the second
+  `up --wait=false` exited 0. That answers the skeptic's question: Compose v5.0.2 returns 0 and
+  leaves the running stack alone. 0 containers and volumes of `et-smoke-other` and 0 one-offs
+  were left. AC-1 and AC-4–AC-8 are unchanged since the `all` run (0 failures).
 
 ### Compose wait timeout (for stage 4 and the user)
 
@@ -119,23 +139,31 @@ printed `App: http://127.0.0.1:3002`. Docker Compose v5.0.2, Engine 29.2.1. So
 `bin/et` bug: `set -e` cannot see an exit code of 0. The check is right and stays as is.
 Repeated three times with raw `docker compose` (no `bin/et`, same override, `ET_PORT=3002`):
 each time it exited 1 after 123 s with `application not healthy after 2m0s`. That makes
-**1 exit-0 out of 5 observations**: intermittent, a compose behaviour, not a harness bug.
+**1 exit-0 out of 5 observations**: intermittent, a compose behaviour, not a harness bug. A
+later run (revision 4, `AC-2 AC-3`, 2026-11-30) saw it again, so it is about **2 in 7**. The
+`all` runs in between exited non-zero.
 
 **Decided by the user on 2026-11-30: option A.** It goes to spec revision 4 as T8b, through
 `/et-spec` → `/et-critique`, because it changes the spec's `up` step and `bin/et`, a pipeline
 file (lesson paragraph in the same commit). When compose returns 0, `bin/et up` checks that `web`
 and `css` both report `healthy` (`docker compose ps --format '{{.Health}}' <service>`). If one
 does not, it exits 1 with `<service> is not healthy` on stderr and prints no URL. The unhealthy
-case then holds whichever way compose exits.
+case then holds whichever way compose exits. **Spec revision 4 (approved 2026-11-30)** has the
+details: plain `ps`, never `-a`; `web` first, the first failure reported; `|| h=""` so a failing
+`ps` reaches the message; `up [flags]` only.
 
-Its red check cannot rest on the 1-in-5 timeout. `ac3_no_healthcheck` (spec/smoke/skeleton.sh:542)
+Its red check cannot rest on the 1-in-5 timeout. `ac3_no_healthcheck` (spec/smoke/skeleton.sh:552)
 reproduces "compose returned 0 but `css` is not healthy" every time. An override gives `css`
 `command: ["sleep", "infinity"]` and `healthcheck: disable: true`, so compose counts the running
 container as ready and `--wait` returns 0 at once. `bin/et up` must still exit 1 with
 `css is not healthy` on stderr and no `App:` line. AC-3 already requires this ("returns only
 after both `web` and `css` are healthy"), so it is not a new AC. `ac3_web_no_healthcheck`
-(:556) is the mirror case for `web`, so a post-check of only one service fails. Its exact
-message comes from spec revision 4.
+is the mirror case for `web`, so a post-check of only one service fails. Both no-healthcheck
+cases hit only the empty-`Health` branch. `ac3_still_starting` covers `starting`, the state the
+real exit-0 timeout leaves. Both services sleep with their real probes and a 300 s start
+period, and `bin/et up --wait=false` makes compose return 0 at once. `ac3_oneoff_running` keeps
+the post-check off one-off containers. The message is spec revision 4's
+`<service> is not healthy (bin/et logs <service>)`, and the checks match its prefix.
 
 Not chosen: (B) accepting the case as flaky and re-running AC-3 in T9, which would hide a
 `bin/et up` that claims success on an unhealthy stack. A retry in the smoke script was rejected
@@ -158,7 +186,7 @@ for the same reason.
   answer from their own DB again. A plain `bin/rails db:prepare` in the chain would run in the
   forwarded test env and leave `event_tickets_development` missing.
 - **AC-2** — `help` → exit 0, nothing on stderr, and stdout lists **exactly** the 14 approved
-  subcommands, each with a description. No arguments and `frobnicate` → exit 1, usage on stderr,
+  subcommands, each with a description. *Revision 4:* `up` is listed as `up [flags]` (T8b). No arguments and `frobnicate` → exit 1, usage on stderr,
   nothing on stdout. These three run with a stub `docker` first on `PATH` that leaves a marker
   file when called: the marker must not appear. A stub self-test (`bin/et rspec` must call the
   stub) proves that check can fail. Each of the 13 other subcommands, run with
@@ -210,6 +238,32 @@ for the same reason.
   - *web without healthcheck (revision 3, T8b).* The mirror case: `web` gets `healthcheck:
     disable: true`, and `css` is the real watcher, which rebuilds the CSS. `up` must exit 1 with
     `web is not healthy` on stderr and no `App:` on stdout, so a post-check of `css` alone fails.
+  - *still starting (revision 4, T8b).* With `down` plus "nothing running" first, and the CSS
+    deleted (it would pass `css`'s `test -s` probe). The override gives `web` and `css`
+    `command: ["sleep", "infinity"]` and `healthcheck.start_period: 300s` with their real probes,
+    so both stay `starting`. `bin/et up --wait=false` must exit 1 with `web is not healthy` on
+    stderr (`web` is checked first) and no `App:` on stdout. A post-check that fails only on an
+    empty `Health` passes the no-healthcheck cases, but it fails here.
+  - *one-off running (revision 4, T8b).* With `down` first. `docker compose run --rm -T web
+    sleep 120` runs in the background until a container labelled
+    `com.docker.compose.oneoff=True` is up, within 60 s. Then `bin/et up` must exit 0 and print
+    an `App:` URL. The one-off inherits `web`'s healthcheck and stays `starting`, so a T8b that
+    uses `ps -a` fails this check. The one-off is removed afterwards, and again on exit.
+  - *now unhealthy (revision 4, skeptic).* With `down` first and the CSS deleted. The override
+    gives `css` `sleep infinity` and a probe that always fails (`["CMD", "false"]`,
+    `start_period: 0s`, `interval: 1s`, `retries: 1`). A first `up` fails on `css`; its result
+    is not checked. Once `css` is `unhealthy` and `web` healthy (≤ 60 s), `bin/et up
+    --wait=false` on the running stack (port step 2, reuse) must exit 1 with
+    `css is not healthy`, without `web is not healthy`, and with no `App:` line. A post-check that
+    matches the substring `healthy`, or a deny-list of empty/`starting`, fails here.
+  - *ps fails (revision 4, skeptic).* A `docker` wrapper first on `PATH` makes every
+    `docker compose … ps …` call exit 1 and passes everything else to the real binary. On the
+    normal stack, `bin/et up` must exit 1 with `web is not healthy` and no `App:` line. Without
+    `|| h=""`, `set -e` would end `bin/et` with no message.
+  - *Port sources.* The web no-healthcheck case runs with `ET_PORT` (step 1), *now unhealthy*
+    reuses `web`'s port (step 2), and the rest probe (step 3).
+  - *unhealthy case, revision 4.* It also requires no `App:` line in `up`'s output, so the
+    exit-0 timeout path cannot pass. The stderr message is not pinned (spec AC-3).
 - **AC-4** — `bin/ci` and `config/ci.rb` are gone. `check` exits 0, the four headers appear in
   order, RSpec reports ≥ 3 examples, 0 failures and nothing pending, and `coverage/coverage.json`
   is rewritten (deleted first). Its `.coverage` keys, parsed with `jq`, include `app/…` files
@@ -254,6 +308,13 @@ for the same reason.
   `bin/setup`. ADR 0001 is `**Status:** accepted`.
 
 ### Harness self-check (not committed)
+
+Revision 4: in a scratch clone, the `up` branch of `bin/et` got a sketch of T8b:
+`h=$(docker compose ps <flags> --format '{{.Health}}' "$s" 2>/dev/null) || h=""` for `web` and
+`css`, then exit 1 unless `healthy`. The one-off case was run by hand both ways. With `ps -a`:
+exit 1, `web is not healthy (bin/et logs web)` on a healthy stack, so the guard is red. With
+plain `ps`: exit 0 and `App: http://127.0.0.1:3002`, so it is green. The guard tells the two
+apart, and the spec's shape passes it.
 
 Revision 3: in a scratch clone, the `setup` chain was changed to a plain `bin/rails db:prepare`.
 Then `db:drop` and `RAILS_ENV=test bin/et setup` (exit 0) ran, and the dev runner failed with a
@@ -316,6 +377,21 @@ port.
   saw only those words on a full successful `up` (T9 confirms it again).
 
 ## Skeptic review
+
+### Revision 4 — round 1
+**Verdict:** concerns (1 major, 5 minor, 2 open questions). Recomputed the same: not
+`blocking`, so no re-run.
+
+| # | Severity | Finding | Resolution |
+|---|---|---|---|
+| 1 | major | No case reaches `unhealthy` with compose returning 0. A substring match on `healthy` or a deny-list of empty/`starting` passes every test | accepted — `ac3_now_unhealthy`: `css` turns `unhealthy` (always-failing probe, 1 retry), `web` is healthy, and `up --wait=false` on the running stack → exit 1, `css is not healthy`, no `web` message, no `App:`. Red 3 of 3 today |
+| 2 | minor | The one-off guard can pass vacuously (`sleep 120` may end during a slow `up`) and was never shown red | accepted — `sleep infinity`, plus a re-check that the one-off still runs after `up`. Self-check: a `ps -a` sketch makes it red, plain `ps` green (*Harness self-check*) |
+| 3 | minor | The post-check only ever runs after port step 3 | accepted — the web no-healthcheck case uses `ET_PORT` (step 1), and *now unhealthy* takes step 2 (reuse) |
+| 4 | minor | "First failure reported" is not pinned | accepted — *still starting* also requires no `css is not healthy` |
+| 5 | minor | The failing-`ps` branch is untested | accepted — `ac3_ps_fails` with a `docker` wrapper on `PATH` that fails `compose … ps`. Red 3 of 3 today |
+| 6 | minor | "The stack is left running" is unchecked | accepted — the css no-healthcheck case requires `db`, `web` and `css` running after the failed `up` |
+| q1 | open q | Does Compose v5.0.2 return 0 for `up --wait=false` on a running stack with an `unhealthy` service? | answered by the red run: yes, exit 0, stack untouched |
+| q2 | open q | Only the message prefix is matched, not the `(bin/et logs <service>)` hint | kept — the prefix is what AC-3 pins; the hint's wording may change without breaking behaviour |
 
 ### Revision 3 — round 2 (re-run 1 of 2)
 **Verdict:** concerns (1 major, 3 minor, 2 open questions). Recomputed: < 2 major and no
