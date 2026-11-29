@@ -344,7 +344,7 @@ were implemented before T3a was added — commit `efbfb89` — and are ticked on
 - [ ] T7 `README.md` (replaces the generated one): name, pitch, CI + Codecov badges, Quickstart,
   links to `docs/`; the Quickstart says to open the URL `bin/et up` prints; badge URLs checked
   after T6 — AC-7
-- [ ] T8 Update `docs/project.md` (Ruby 4.0; CI line = `bin/et check` in Docker + Codecov;
+- [x] T8 Update `docs/project.md` (Ruby 4.0; CI line = `bin/et check` in Docker + Codecov;
   Local run line = `bin/et setup` / `bin/et up`); set ADR 0001 to `accepted` and add "one
   checkout per machine" (the fixed `event-tickets` project name is shared by every checkout and
   worktree) to its Consequences — AC-8

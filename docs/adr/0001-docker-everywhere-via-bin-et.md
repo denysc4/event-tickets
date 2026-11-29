@@ -1,6 +1,6 @@
 # 0001. Develop and run CI inside Docker through `bin/et`
 
-**Status:** proposed
+**Status:** accepted
 **Date:** 2026-11-28
 **Feature:** docs/features/01-skeleton
 
@@ -44,5 +44,8 @@ entry point instead of remembering `docker compose …` flags.
 - Easier: one command set for humans, Claude and CI; Postgres 17 everywhere.
 - Harder: ~1–2 s container start per command; `Dockerfile.dev` changes need `bin/et build`;
   CI needs a Docker layer cache to stay fast.
+- One checkout per machine: the compose project name `event-tickets` is fixed, so every
+  checkout and worktree shares the same containers and volumes (`bin/et down -v` in one wipes
+  the databases of all). A per-checkout name is in [the backlog](../backlog.md).
 - Must test: `bin/et setup` on a clean state, `bin/et check` exit codes (fail-fast), and that
   CI's result equals `bin/et check`'s exit code.

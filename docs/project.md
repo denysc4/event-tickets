@@ -59,7 +59,7 @@ As much built-in Rails 8 as possible, to show the modern approach without extra 
 
 | Layer | What | Why |
 |---|---|---|
-| Language and framework | Ruby 3.4, Rails 8 | Current versions |
+| Language and framework | Ruby 4.0, Rails 8.1 | Current versions |
 | Database | PostgreSQL 17 | Row locks, check constraints, unique indexes |
 | Frontend | Hotwire (Turbo + Stimulus), Tailwind, Importmap | Interactivity without an SPA |
 | Auth | Rails authentication generator + Pundit | Sign-in and role permissions |
@@ -187,9 +187,11 @@ Goal: green CI on every PR, coverage ≥ 90%, and a live demo link in the README
 - **Tests:** models and validations; services (`ReserveTickets`, `PayOrder`, `CheckInTicket`);
   Pundit policies; jobs; Capybara system tests for purchase and check-in; a separate
   concurrency test with threads
-- **CI (GitHub Actions):** RuboCop → Brakeman + bundler-audit → RSpec with a Postgres service
-  container → SimpleCov report
-- **Local run:** `docker compose up` starts app + Postgres, `bin/setup` creates the DB and seeds
+- **CI (GitHub Actions):** `bin/et check` in Docker, the same command as locally — RuboCop →
+  Brakeman → bundler-audit → RSpec with SimpleCov's 90% gate; the coverage report goes to
+  Codecov
+- **Local run:** `bin/et setup` installs gems and creates the databases, `bin/et up` starts
+  Postgres, the app and the CSS watcher (seeds come with step 2)
 - **Deploy:** Render (simpler) or Kamal on a VPS (the Rails 8 way); auto-deploy from `main`
 - **README:** GIF of purchase and scanning, demo accounts, DB diagram, a "Design decisions"
   section on locking and tokens, CI and coverage badges
