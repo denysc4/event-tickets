@@ -11,7 +11,7 @@ Commands:
   help              Show this help
   build             Rebuild the dev image (after a Dockerfile.dev change or a Ruby bump)
   setup             Install gems, prepare the development and test databases (idempotent)
-  up                Start db, web (http://localhost:3000) and the css watcher; wait until healthy
+  up [args]         Start db, web and the css watcher, wait until healthy, print the app URL
   down [args]       Stop and remove the containers (args go to docker compose down)
   logs [service]    Follow the logs of the running services
   rails <args>      Run bin/rails in the web container
@@ -25,6 +25,8 @@ Commands:
 
 RAILS_ENV and CI are forwarded from the host when set; rspec and check always use test.
 Run bin/et setup after pulling Gemfile changes.
+`up` serves on the first free port in 3000-3009 (or the one web already uses); ET_PORT=<port>
+overrides it.
 EOF
 }
 
@@ -55,6 +57,34 @@ ENV_FLAGS=()
 if [ -n "${RAILS_ENV:-}" ]; then ENV_FLAGS+=(-e "RAILS_ENV=$RAILS_ENV"); fi
 if [ -n "${CI:-}" ]; then ENV_FLAGS+=(-e "CI=$CI"); fi
 
+# valid_port VALUE — 1..65535 in decimal. The regex runs first, so "08" is not read as octal and
+# a 20-digit value cannot overflow the arithmetic.
+valid_port() { [[ $1 =~ ^[1-9][0-9]{0,4}$ ]] && (( 10#$1 <= 65535 )); }
+
+# pick_port — sets PORT for `up`: ET_PORT if given (used as is, a taken port fails in compose's
+# bind), else the port of this project's running web (so a second `up` recreates nothing), else
+# the first port in 3000-3009 where nothing accepts a connection on 127.0.0.1, the address web
+# binds. Wildcard listeners (Docker Desktop's *:3000) answer there too.
+pick_port() {
+  local out p
+  if [ -n "${ET_PORT:-}" ]; then
+    if ! valid_port "$ET_PORT"; then echo "ET_PORT must be a port number (1-65535)" >&2; exit 1; fi
+    PORT=$ET_PORT
+    return
+  fi
+  # `port` exits 1 when web is not running, hence the `if` (set -e).
+  if out=$(docker compose port web 3000 2>/dev/null); then
+    p=${out##*:}
+    if valid_port "$p"; then PORT=$p; return; fi
+  fi
+  for p in 3000 3001 3002 3003 3004 3005 3006 3007 3008 3009; do
+    # bash builtin, ~3 ms per port; stderr silenced: bash prints "Connection refused" per free port.
+    if ! (exec 3<>"/dev/tcp/127.0.0.1/$p") 2>/dev/null; then PORT=$p; return; fi
+  done
+  echo "No free port in 3000-3009; set ET_PORT=<port>" >&2
+  exit 1
+}
+
 # in_web cmd… — run a one-off web container (starts db as a dependency; `down` stops it).
 # ${a[@]+"${a[@]}"}: bash 3.2 treats an empty array as unbound under `set -u`.
 in_web() { exec docker compose run "${RUN_FLAGS[@]}" ${ENV_FLAGS[@]+"${ENV_FLAGS[@]}"} web "$@"; }
@@ -67,7 +97,11 @@ case "$cmd" in
       bundle check >/dev/null || bundle install
       RAILS_ENV=development bin/rails db:prepare
       RAILS_ENV=test bin/rails db:prepare' ;;
-  up) exec docker compose up -d --wait --wait-timeout 120 "$@" ;;
+  up)
+    pick_port
+    # Not exec: the URL is printed after compose returns; set -e exits with compose's code.
+    ET_PORT=$PORT docker compose up -d --wait --wait-timeout 120 "$@"
+    echo "App: http://127.0.0.1:$PORT" ;;
   down) exec docker compose down "$@" ;;
   logs) exec docker compose logs -f "$@" ;;
   rails) in_web bin/rails "$@" ;;

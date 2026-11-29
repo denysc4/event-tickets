@@ -314,7 +314,7 @@ were implemented before T3a was added — commit `efbfb89` — and are ticked on
   pulling `Gemfile` changes"); write a lesson in `docs/lessons/` for the new `bin/et` and its
   four extra subcommands — one commit for all three (pipeline-change rule) — AC-1, AC-2, AC-3,
   AC-8
-- [ ] T3a Free port for `bin/et up`: `docker-compose.yml` publishes
+- [x] T3a Free port for `bin/et up`: `docker-compose.yml` publishes
   `127.0.0.1:${ET_PORT:-3000}:3000` and the `db` healthcheck gets `-h 127.0.0.1` (a T2 fix-up
   found in critique round 3); `bin/et up` validates `ET_PORT`, reuses a running `web`'s
   port (validated), else probes 3000–3009 with stderr silenced, prints

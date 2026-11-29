@@ -39,7 +39,7 @@ Details: [ADR 0001](docs/adr/0001-docker-everywhere-via-bin-et.md).
 |---|---|
 | `bin/et help` | List the subcommands |
 | `bin/et setup` | Install gems, prepare the development and test DBs. Idempotent — **run it after pulling `Gemfile` changes** |
-| `bin/et up` / `bin/et down` | Start db, web (`http://localhost:3000`) and the css watcher, wait until healthy / stop everything |
+| `bin/et up` / `bin/et down` | Start db, web and the css watcher, wait until healthy, print the app URL — the first free port in 3000–3009 (or the one `web` already uses); `ET_PORT=<port>` overrides / stop everything |
 | `bin/et logs` | Follow the logs of the running services |
 | `bin/et rails …` | `bin/rails` in the web container (`bin/et rails runner '…'`, generators, migrations) |
 | `bin/et rspec …` | RSpec with `RAILS_ENV=test`; a focused run has no coverage gate unless `CI` is set |

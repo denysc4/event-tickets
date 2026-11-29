@@ -23,3 +23,14 @@ stdin and stdout are TTYs (otherwise CI and `bin/et check | tee` get control cha
 
 **Change:** `bin/et` added; `CLAUDE.md` → Commands filled from `bin/et help`
 (`spec/smoke/skeleton.sh AC-8` checks the two stay equal). Same commit as this lesson.
+
+**Later (T3a, spec revision 2):** `bin/et up` no longer assumes port 3000 — another local project
+held 3000 and 3001, so the fixed `127.0.0.1:3000` publish made `up` fail with
+`port is already allocated`. `up` now picks the port (`ET_PORT` if set and valid; else the port
+this project's running `web` already publishes, so a second `up` recreates nothing; else the
+first of 3000–3009 where a bash `/dev/tcp` connect to `127.0.0.1` fails) and prints
+`App: http://127.0.0.1:<port>` as its last line. The docs no longer name a fixed URL. Easy to
+break: validate `ET_PORT` with the regex before the arithmetic (`08` is octal, 20 digits
+overflow), run `docker compose port` inside an `if` (it exits 1 when `web` is down, and
+`set -e` would end the script), and silence the probe's stderr (bash prints
+`Connection refused` for every free port).

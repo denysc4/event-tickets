@@ -26,16 +26,18 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD", "pg_isready", "-U", "postgres"]
+      # -h: probe over TCP. On a fresh volume the entrypoint first runs a socket-only init server,
+      # which a socket probe would report healthy before web can reach db:5432.
+      test: ["CMD", "pg_isready", "-U", "postgres", "-h", "127.0.0.1"]
       interval: 2s
       retries: 15
 
   web:
     <<: *app
     command: ["sh", "-c", "rm -f tmp/pids/server.pid && exec bin/rails server -b 0.0.0.0 -p 3000"]
-    # Loopback only: the dev server shows full error pages.
+    # Loopback only: the dev server shows full error pages. bin/et up sets ET_PORT.
     ports:
-      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:${ET_PORT:-3000}:3000"
     healthcheck:
       test: ["CMD", "curl", "-fsS", "localhost:3000/up"]
       interval: 2s
