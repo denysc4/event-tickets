@@ -1,6 +1,6 @@
 # Coverage starts before any app code loads. The 90% gate runs only when CI is set (bin/et check,
 # GitHub Actions), so a focused local run is not failed by coverage. coverage/coverage.json is
-# uploaded to Codecov; codecov.yml maps its /rails/ container paths to the repo.
+# uploaded to Codecov as is: simplecov 1.3 keys it by repo-relative path (app/…).
 require "simplecov"
 SimpleCov.start "rails" do
   formatter SimpleCov::Formatter::MultiFormatter.new([

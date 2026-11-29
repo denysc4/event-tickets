@@ -322,11 +322,11 @@ were implemented before T3a was added — commit `efbfb89` — and are ticked on
   Commands row for `up` mentions `ET_PORT` and drops `http://localhost:3000`; add a paragraph to
   `docs/lessons/2026-11-29-bin-et-entry-point.md` — one commit (pipeline-change rule) — AC-3,
   AC-8
-- [ ] T4 *(done in `efbfb89` except the comment fix and its checks)* RSpec + SimpleCov: gems, `rspec:install`, the smoke specs (health, Postgres 17, Ruby
+- [x] T4 *(done in `efbfb89` except the comment fix and its checks)* RSpec + SimpleCov: gems, `rspec:install`, the smoke specs (health, Postgres 17, Ruby
   version), CI-only coverage threshold, JSON formatter (repo-relative keys; the
   `spec/spec_helper.rb` comment no longer mentions `codecov.yml` or `/rails/` paths);
   `.gitignore` has `coverage/` — AC-4, AC-5
-- [ ] T5 *(done in `efbfb89`; left: run the three AC-5 cases as written now)* `bin/et check` (fail-fast chain with `echo` step headers); rubocop-rails-omakase,
+- [x] T5 *(done in `efbfb89`; left: run the three AC-5 cases as written now)* `bin/et check` (fail-fast chain with `echo` step headers); rubocop-rails-omakase,
   brakeman and bundler-audit pass on the generated app (fix offenses, do not disable cops); run
   the three AC-5 cases — AC-4, AC-5
 - [ ] T6 Create the public repo `denysc4/event-tickets` and `origin`; check `config/master.key`
