@@ -332,7 +332,7 @@ were implemented before T3a was added — commit `efbfb89` — and are ticked on
 - [x] T5 *(done in `efbfb89`; left: run the three AC-5 cases as written now)* `bin/et check` (fail-fast chain with `echo` step headers); rubocop-rails-omakase,
   brakeman and bundler-audit pass on the generated app (fix offenses, do not disable cops); run
   the three AC-5 cases — AC-4, AC-5
-- [ ] T6 Create the public repo `denysc4/event-tickets` and `origin`; check `config/master.key`
+- [x] T6 Create the public repo `denysc4/event-tickets` and `origin`; check `config/master.key`
   is ignored and untracked; **user** pushes `main` and signs in to codecov.io once with the
   `denysc4` GitHub account; rewrite `.github/workflows/ci.yml` (generated jobs removed, no
   `codecov.yml`); push the branch,
@@ -341,7 +341,7 @@ were implemented before T3a was added — commit `efbfb89` — and are ticked on
   - T6b only if the OIDC upload was rejected: the **user** adds a `CODECOV_TOKEN` repo secret,
     the step switches to `token: ${{ secrets.CODECOV_TOKEN }}`, re-run, repeat T6a;
   - T6c red proof on `chore/ci-red-proof` (see Approach) — AC-6
-- [ ] T7 `README.md` (replaces the generated one): name, pitch, CI + Codecov badges, Quickstart,
+- [x] T7 `README.md` (replaces the generated one): name, pitch, CI + Codecov badges, Quickstart,
   links to `docs/`; the Quickstart says to open the URL `bin/et up` prints; badge URLs checked
   after T6 — AC-7
 - [x] T8 Update `docs/project.md` (Ruby 4.0; CI line = `bin/et check` in Docker + Codecov;
