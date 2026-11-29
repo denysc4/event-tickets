@@ -1,6 +1,7 @@
 # Critique — 01-skeleton
 
-**Status:** awaiting approval (revision 2; rounds 1–2 approved 2026-11-29)
+**Status:** approved (revision 2; rounds 1–2 approved 2026-11-29, rounds 3–4 approved
+2026-11-29)
 
 ## Round 1
 **plan-skeptic:** concerns · **plan-executor:** blocking (labelled `concerns`, but 5 majors ≥ 2 →
@@ -117,7 +118,7 @@ further re-run
 
 ## Open questions for the user
 
-Revision 2 (this gate):
+Revision 2 (second gate, decided below):
 - **Port selection scope** (executor, round 4 major): keep the revision-2 design (probe
   3000–3009, reuse a running `web`'s port, `ET_PORT` override) or switch to `127.0.0.1::3000`
   (Docker picks an ephemeral port) + print `docker compose port web 3000`. Recommendation: keep
@@ -139,3 +140,12 @@ First gate (rounds 1–2, already decided):
 ## Decisions — first gate (2026-11-29)
 User replied `ok`: the spec is approved and all three recommendations above are taken — keep the
 security-gate non-determinism, red proof on a throwaway draft PR, Codecov via OIDC first.
+
+## Decisions — second gate (2026-11-29)
+User replied `ok` (`/et-critique 01-skeleton ok`): revision 2 is approved and both
+recommendations are taken.
+- **Port selection:** the revision-2 design stays (probe 3000–3009, reuse a running `web`'s
+  port, `ET_PORT` override). The executor's round-4 major is closed by this decision.
+- **Shared compose project name:** `name: event-tickets` stays for step 1. T8 adds "one checkout
+  per machine" to ADR 0001's Consequences (spec T8 updated). The per-checkout project name was
+  added to `docs/backlog.md` in this commit.

@@ -4,8 +4,8 @@
 gets a running Rails 8.1 app on Postgres 17 with RSpec, RuboCop, Brakeman, bundler-audit and a
 CI that runs the same checks — with no Ruby on the host.
 **Roadmap step:** [1 — Skeleton](../../roadmap.md)
-**Status:** critiqued (revision 2, 2026-11-29: SimpleCov paths, free port for `bin/et up`;
-critique rounds 3–4 applied)
+**Status:** approved (revision 2, 2026-11-29: SimpleCov paths, free port for `bin/et up`;
+critique rounds 3–4 applied; approved at the second gate 2026-11-29)
 **Mode:** light (smoke checks instead of feature tests, see [pipeline.md](../../pipeline.md#light-mode-roadmap-step-1-only))
 **ADR:** [0001 — Develop and run CI inside Docker through `bin/et`](../../adr/0001-docker-everywhere-via-bin-et.md)
 
@@ -342,8 +342,9 @@ were implemented before T3a was added — commit `efbfb89` — and are ticked on
   links to `docs/`; the Quickstart says to open the URL `bin/et up` prints; badge URLs checked
   after T6 — AC-7
 - [ ] T8 Update `docs/project.md` (Ruby 4.0; CI line = `bin/et check` in Docker + Codecov;
-  Local run line = `bin/et setup` / `bin/et up`); set ADR 0001 to `accepted` (plus whatever the
-  gate decides on the shared project name) — AC-8
+  Local run line = `bin/et setup` / `bin/et up`); set ADR 0001 to `accepted` and add "one
+  checkout per machine" (the fixed `event-tickets` project name is shared by every checkout and
+  worktree) to its Consequences — AC-8
 - [ ] T9 Run AC-1 and AC-3 (the four port cases and the unhealthy case) once from a fresh
   state via `spec/smoke/skeleton.sh`. Last task on purpose: the fresh state wipes the dev
   volumes and image, so it runs after T6–T8 are checked — AC-1, AC-3
@@ -364,15 +365,14 @@ were implemented before T3a was added — commit `efbfb89` — and are ticked on
 
 ## Open questions
 
-- **For the gate (critique round 4):** keep the revision-2 port selection (probe 3000–3009, reuse
-  a running `web`'s port, `ET_PORT` override), or switch to the simpler `127.0.0.1::3000`
-  (Docker picks a free ephemeral port) + print `docker compose port web 3000`? Recommendation:
-  keep — the URL stays stable across restarts, and the extra logic is covered by AC-3.
-- **For the gate (critique rounds 3–4):** `name: event-tickets` is fixed, so every checkout or
-  git worktree of the repo shares containers and the `pgdata` / `bundle` volumes (from step 2:
-  one dev/test DB for branches with different migrations). Recommendation: keep it for step 1,
-  write "one checkout per machine" into ADR 0001's Consequences in T8, and put a per-checkout
-  project name (`COMPOSE_PROJECT_NAME` from the directory) into `docs/backlog.md`.
+- _none_. Decided at the second critique gate (2026-11-29, user: `ok`, both recommendations
+  taken):
+  - **Port selection:** keep the revision-2 design (probe 3000–3009, reuse a running `web`'s
+    port, `ET_PORT` override) instead of `127.0.0.1::3000` + `docker compose port`: the URL
+    stays stable across restarts, and AC-3 covers the logic.
+  - **Shared compose project name:** keep `name: event-tickets` for step 1. T8 writes "one
+    checkout per machine" into ADR 0001's Consequences; a per-checkout project name
+    (`COMPOSE_PROJECT_NAME` from the directory) is in `docs/backlog.md`.
 - Revision 2 (2026-11-29, decided by the user during `/et-code`, applied here): keep
   simplecov 1.3 with its repo-relative paths and drop the `/rails/` mapping and `codecov.yml`;
   `bin/et up` picks the first free port in 3000–3009, `ET_PORT` overrides. Why the revision:
