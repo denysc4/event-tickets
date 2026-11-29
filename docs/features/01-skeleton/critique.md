@@ -1,7 +1,8 @@
 # Critique — 01-skeleton
 
-**Status:** awaiting approval (revision 4, rounds 6–7. Revision 3 was approved on 2026-11-29:
-rounds 1–2 at the first gate, 3–4 at the second, 5 at the third)
+**Status:** approved (revision 4; rounds 6–7 approved 2026-11-30 at the fourth gate.
+Revision 3 was approved on 2026-11-29: rounds 1–2 at the first gate, 3–4 at the second, 5 at
+the third)
 
 ## Round 1
 **plan-skeptic:** concerns · **plan-executor:** blocking (labelled `concerns`, but 5 majors ≥ 2 →
@@ -182,7 +183,7 @@ Revision 4 (this gate):
   Recommendation, already written into the spec: `up` starts the whole stack and always waits;
   its args are compose flags (`up [flags]` in `bin/et help`); the rest is unsupported, with no
   code for it. Alternative: check only the services this `up` started, which means parsing
-  compose args in bash for a use nobody has asked for.
+  compose args in bash for a use nobody has asked for. **Decided below: recommendation.**
 
 Revision 3 (third gate, decided below):
 - **`COMPOSE_PROJECT_NAME` in `bin/et`** (skeptic, round 5): `bin/et` passes compose env vars
@@ -230,3 +231,9 @@ User replied `ok`: revision 3 is approved and the recommendation is taken.
   it, AC-3 gains a project name case (`COMPOSE_PROJECT_NAME=et-smoke-other` exported → only
   `event-tickets` containers run), new task T8a (code + lesson paragraph, one commit) before T9.
   `/et-tests` also adds `COMPOSE_PROJECT_NAME` to the `unset` line of `spec/smoke/skeleton.sh`.
+
+## Decisions — fourth gate (2026-11-30)
+User replied `ok`: revision 4 is approved and the recommendation is taken.
+- **What `bin/et up` accepts:** `up` starts the whole stack and always waits. Its args are
+  compose flags (`up [flags]` in `bin/et help`). Service names and flags that start or wait for
+  nothing are unsupported, with no code for them. The spec already says so (Approach, T8b).

@@ -4,7 +4,7 @@
 gets a running Rails 8.1 app on Postgres 17 with RSpec, RuboCop, Brakeman, bundler-audit and a
 CI that runs the same checks — with no Ruby on the host.
 **Roadmap step:** [1 — Skeleton](../../roadmap.md)
-**Status:** critiqued (revision 4, 2026-11-30, critique rounds 6–7: `bin/et up` checks `web` and `css` health after
+**Status:** approved (revision 4, 2026-11-30, critique rounds 6–7, approved at the fourth gate 2026-11-30: `bin/et up` checks `web` and `css` health after
 compose returns, T8b, the user's decision A after `/et-tests` revision 3. Revision 3 — AC-3
 stderr wording, critique round 5, `bin/et` unsets `COMPOSE_PROJECT_NAME` — was approved at the
 third gate 2026-11-29.
@@ -455,6 +455,9 @@ were started before T3a was added — commit `efbfb89` — and finished after it
 
 ## Decisions
 
+- Decided at the fourth critique gate (2026-11-30, user: `ok`, recommendation taken):
+  **what `bin/et up` accepts** — the whole stack, always waiting; args are compose flags
+  (`up [flags]`); service names and flags that start or wait for nothing are unsupported.
 - Revision 4 (2026-11-30, decided by the user after `/et-tests` revision 3 found it):
   **compose's `--wait` exit code.** In AC-3's unhealthy case, `docker compose up -d --wait
   --wait-timeout 120` exited 0 after the timeout in 1 of 5 runs (2 through `bin/et`, 3 raw;
