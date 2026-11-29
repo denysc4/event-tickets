@@ -12,12 +12,16 @@
 #   spec/smoke/skeleton.sh all         every AC
 #
 # AC-3 holds ports 3000-3009 with background `nc -lk` (macOS BSD nc) and kills them on exit.
+# AC-3 also starts the stack once with COMPOSE_PROJECT_NAME=et-smoke-other exported and removes
+# that made-up project's containers and volumes afterwards (and on exit).
 # AC-5 temporarily edits two files in the working copy and restores them on exit.
 # AC-6 and AC-7 need network, `gh`, the pushed PR and the closed red-proof PR (task T6).
 # Exit status: 0 when every check passes, 1 otherwise. Logs stay in $WORK on failure.
 
 set -uo pipefail
-unset CI RAILS_ENV ET_PORT COMPOSE_FILE
+# COMPOSE_PROJECT_NAME overrides the file's `name:`: a value exported for another project would
+# point the raw `docker compose down -v` of the fresh state at that project's volumes.
+unset CI RAILS_ENV ET_PORT COMPOSE_FILE COMPOSE_PROJECT_NAME
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$ROOT" || exit 1
@@ -26,6 +30,8 @@ REPO=denysc4/event-tickets
 FEATURE_BRANCH=feat/01-skeleton
 RED_BRANCH=chore/ci-red-proof
 PROJECT=event-tickets
+# A made-up compose project name for the AC-3 project name case; nothing else uses it.
+OTHER_PROJECT=et-smoke-other
 IMAGE=event-tickets-dev
 SUBCOMMANDS="help build setup up down logs rails rspec rubocop brakeman console bash bundle check"
 CI_BADGE="https://github.com/$REPO/actions/workflows/ci.yml/badge.svg"
@@ -45,6 +51,7 @@ NC_PIDS=""
 CLONE=""
 FRESH=""
 SETUP_DONE=""
+OTHER_USED=""
 
 # --- reporting ---------------------------------------------------------------------------------
 
@@ -125,6 +132,7 @@ cleanup() {
   restore_all
   release_ports
   if [ -n "$CLONE" ] && [ -x "$CLONE/bin/et" ]; then (cd "$CLONE" && bin/et down) >/dev/null 2>&1; fi
+  if [ -n "$OTHER_USED" ]; then remove_other_project; fi
   if [ "$FAILED" -eq 0 ]; then rm -rf "$WORK"; fi
 }
 trap cleanup EXIT
@@ -248,6 +256,24 @@ ac1() {
     db_answers "$WORK/pg-test.log" test
   runc setup-2 bin/et setup
   check "second bin/et setup exits 0 (idempotent; log: $WORK/setup-2.log)" rc_is 0
+
+  # Approach: setup prepares both DBs with an explicit RAILS_ENV each, so a forwarded
+  # RAILS_ENV=test must not leave the development DB unprepared. `db:drop` in development drops
+  # both DBs; the dev runner failing afterwards proves the drop worked.
+  runc db-drop bin/et rails db:drop
+  check "precondition: bin/et rails db:drop exits 0 (log: $WORK/db-drop.log)" rc_is 0
+  runc pg-dropped bin/et rails runner "$DB_RUNNER"
+  check "precondition: development DB is gone after db:drop (log: $WORK/pg-dropped.log)" rc_nonzero
+  runc pg-test-dropped env RAILS_ENV=test bin/et rails runner "$DB_RUNNER"
+  check "precondition: test DB is gone after db:drop (log: $WORK/pg-test-dropped.log)" rc_nonzero
+  runc setup-test env RAILS_ENV=test bin/et setup
+  check "RAILS_ENV=test bin/et setup exits 0 (log: $WORK/setup-test.log)" rc_is 0
+  runc pg-dev-2 bin/et rails runner "$DB_RUNNER"
+  check "RAILS_ENV=test setup still prepares the development DB (log: $WORK/pg-dev-2.log)" \
+    db_answers "$WORK/pg-dev-2.log" development
+  runc pg-test-2 env RAILS_ENV=test bin/et rails runner "$DB_RUNNER"
+  check "RAILS_ENV=test setup prepares the test DB (log: $WORK/pg-test-2.log)" \
+    db_answers "$WORK/pg-test-2.log" test
   cd "$ROOT" || exit 1
 }
 
@@ -349,7 +375,10 @@ ac3() {
   check "GET http://127.0.0.1:$p/up fails after down" up_unreachable "$p"
 
   ac3_port_cases "${e:-}"
+  ac3_project_name
   ac3_unhealthy
+  ac3_no_healthcheck
+  ac3_web_no_healthcheck
   cd "$ROOT" || exit 1
 }
 
@@ -423,6 +452,67 @@ ac3_port_cases() {
   runc down-ports bin/et down
 }
 
+# containers_of PROJECT — ids of a compose project's containers in any state: a bin/et that obeys
+# COMPOSE_PROJECT_NAME can leave them `Created` (never running) when its fresh bundle volume fails.
+containers_of() { docker ps -aq --filter "label=com.docker.compose.project=$1"; }
+other_project_absent() { [ -z "$(containers_of "$OTHER_PROJECT")" ]; }
+other_project_gone() {
+  other_project_absent && [ -z "$(docker volume ls -q --filter "label=com.docker.compose.project=$OTHER_PROJECT")" ]
+}
+# all_services_running — db, web and css each have a running container under $PROJECT
+all_services_running() {
+  local s
+  for s in db web css; do [ -n "$(project_containers --filter "label=com.docker.compose.service=$s")" ] || return 1; done
+}
+up_other_project() { COMPOSE_PROJECT_NAME=$OTHER_PROJECT bin/et up; }
+runner_other_project() { COMPOSE_PROJECT_NAME=$OTHER_PROJECT bin/et rails runner "$DB_RUNNER"; }
+down_other_project() { COMPOSE_PROJECT_NAME=$OTHER_PROJECT bin/et down; }
+# Removes whatever a bin/et that obeys COMPOSE_PROJECT_NAME left under the made-up name
+# (containers, network, its own pgdata/bundle volumes). The shared event-tickets-dev image stays.
+# -p names the made-up project explicitly; the script itself runs with COMPOSE_PROJECT_NAME unset.
+remove_other_project() {
+  [ -n "$CLONE" ] || return 0
+  docker compose -p "$OTHER_PROJECT" -f "$CLONE/docker-compose.yml" down -v --remove-orphans \
+    >>"$WORK/remove-other-project.log" 2>&1
+}
+
+# COMPOSE_PROJECT_NAME exported (from another project) → bin/et still runs event-tickets.
+ac3_project_name() {
+  local name="COMPOSE_PROJECT_NAME=$OTHER_PROJECT"
+  check "$name: precondition: down, nothing of $PROJECT running" down_clean down-project-pre
+  check "$name: precondition: no $OTHER_PROJECT container exists" other_project_absent
+  OTHER_USED=1
+  run up-project up_other_project
+  check "$name: bin/et up exits 0 (log: $WORK/up-project.out, $WORK/up-project.err)" rc_is 0
+  check "$name: db, web and css run under project $PROJECT" all_services_running
+  check "$name: no container (any state) exists under project $OTHER_PROJECT" other_project_absent
+  # A second up while the stack runs: the unset must come before pick_port, whose
+  # `docker compose port web` reads the project name too; otherwise the reuse step finds no web
+  # and the probe moves web to the next port.
+  local first
+  first=$(printed_port up-project)
+  run up-project-again up_other_project
+  check "$name: second bin/et up exits 0 (log: $WORK/up-project-again.out, .err)" rc_is 0
+  check "$name: second bin/et up reuses port ${first:-none} (got: '$(tail -n 1 "$WORK/up-project-again.out")')" \
+    last_line_is_app_url up-project-again "${first:-none}"
+  # A `docker compose run` subcommand too: an unset placed only in the up/down branches would
+  # pass the checks above, while setup, rails, rspec and check ran under the other project.
+  runc runner-project runner_other_project
+  check "$name: bin/et rails runner reaches event_tickets_development (log: $WORK/runner-project.log)" \
+    db_answers "$WORK/runner-project.log" development
+  check "$name: still no container (any state) under project $OTHER_PROJECT after rails runner" \
+    other_project_absent
+  runc down-project down_other_project
+  check "$name: bin/et down exits 0 (log: $WORK/down-project.log)" rc_is 0
+  check "$name: nothing of $PROJECT running after down" nothing_running
+  check "$name: no $OTHER_PROJECT container left after down" other_project_absent
+  remove_other_project
+  # Harness hygiene, not the AC: stays red until the made-up project is really gone, and the EXIT
+  # trap tries once more.
+  if check "cleanup: no container or volume of $OTHER_PROJECT left (log: $WORK/remove-other-project.log)" \
+    other_project_gone; then OTHER_USED=""; fi
+}
+
 # css never becomes healthy → up fails at the 120 s --wait-timeout. Through a compose override in
 # $WORK (the tracked docker-compose.yml is never edited): `sleep infinity` builds no CSS, and a
 # 300 s start_period keeps css in `starting` instead of `unhealthy`. Otherwise --wait would
@@ -443,6 +533,35 @@ ac3_unhealthy() {
     test "$elapsed" -ge 115 -a "$elapsed" -le 150
   check "css never healthy: tracked docker-compose.yml is unchanged" git diff --quiet -- docker-compose.yml
   runc down-unhealthy env COMPOSE_FILE="docker-compose.yml:$override" bin/et down
+}
+
+# css has no healthcheck → compose counts a running container as ready, so `--wait` returns 0
+# at once. bin/et up must still refuse: AC-3 "returns only after both web and css are healthy".
+# The deterministic form of the compose wait-timeout exit 0 seen once in five runs (test plan,
+# "Compose wait timeout"); the decision to check health after compose is spec revision 4, T8b.
+ac3_no_healthcheck() {
+  local override="$WORK/css-no-healthcheck.yml"
+  printf 'services:\n  css:\n    command: ["sleep", "infinity"]\n    healthcheck:\n      disable: true\n' >"$override"
+  check "css without healthcheck: precondition: down, nothing of $PROJECT running" down_clean down-nohc-pre
+  run up-nohc env COMPOSE_FILE="docker-compose.yml:$override" bin/et up
+  check "css without healthcheck: bin/et up exits 1 (log: $WORK/up-nohc.out, $WORK/up-nohc.err)" rc_is 1
+  check "css without healthcheck: 'css is not healthy' on stderr" has_fixed "$WORK/up-nohc.err" "css is not healthy"
+  check "css without healthcheck: no 'App:' line on stdout" lacks_fixed "$WORK/up-nohc.out" "App:"
+  check "css without healthcheck: tracked docker-compose.yml is unchanged" git diff --quiet -- docker-compose.yml
+  runc down-nohc env COMPOSE_FILE="docker-compose.yml:$override" bin/et down
+}
+
+# The mirror case: web has no healthcheck, css is the real watcher. The post-check (T8b) must
+# cover both services, not only css. The CSS is rebuilt by the watcher (the cases above deleted it).
+ac3_web_no_healthcheck() {
+  local override="$WORK/web-no-healthcheck.yml"
+  printf 'services:\n  web:\n    healthcheck:\n      disable: true\n' >"$override"
+  check "web without healthcheck: precondition: down, nothing of $PROJECT running" down_clean down-webnohc-pre
+  run up-webnohc env COMPOSE_FILE="docker-compose.yml:$override" bin/et up
+  check "web without healthcheck: bin/et up exits 1 (log: $WORK/up-webnohc.out, $WORK/up-webnohc.err)" rc_is 1
+  check "web without healthcheck: 'web is not healthy' on stderr" has_fixed "$WORK/up-webnohc.err" "web is not healthy"
+  check "web without healthcheck: no 'App:' line on stdout" lacks_fixed "$WORK/up-webnohc.out" "App:"
+  runc down-webnohc env COMPOSE_FILE="docker-compose.yml:$override" bin/et down
 }
 
 ac4() {
