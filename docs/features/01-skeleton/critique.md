@@ -1,7 +1,7 @@
 # Critique — 01-skeleton
 
-**Status:** approved (revision 3; rounds 1–2 approved 2026-11-29, rounds 3–4 approved
-2026-11-29, round 5 approved 2026-11-29)
+**Status:** awaiting approval (revision 4, rounds 6–7. Revision 3 was approved on 2026-11-29:
+rounds 1–2 at the first gate, 3–4 at the second, 5 at the third)
 
 ## Round 1
 **plan-skeptic:** concerns · **plan-executor:** blocking (labelled `concerns`, but 5 majors ≥ 2 →
@@ -129,12 +129,62 @@ further re-run
 | 9 | skeptic | open q | An exported `COMPOSE_PROJECT_NAME` overrides `name: event-tickets`; the smoke script's raw `docker compose down -v` would then delete another project's volumes | accepted for the smoke script — "fresh state" requires `COMPOSE_PROJECT_NAME` unset (`skeleton.sh` must add it to its `unset` line). For `bin/et` itself → open question for the user |
 | 10 | skeptic | open q | Does a wording-only revision need re-approval? | answered — yes, this gate re-approves revision 3 (pipeline: a changed spec goes through critique) |
 
+## Round 6 — revision 4
+**plan-skeptic:** concerns · **plan-executor:** blocking (labelled `concerns`, but 3 majors ≥ 2
+→ `blocking` per pipeline.md) → re-run
+
+Revision 4 was applied in this stage from the user's decision A (`/et-tests` revision 3,
+2026-11-30): `/et-critique` ran without an `/et-spec` step, and the skill applies changes the
+user asked for before a new round.
+
+| # | Critic | Severity | Finding | Resolution |
+|---|---|---|---|---|
+| 1 | skeptic | major | Both no-healthcheck cases test only the empty-`Health` branch. The `starting` state of the real exit-0 timeout is caught only by the 1-in-5 path, so a "fail only when empty" check passes | accepted — new *still starting* case: `bin/et up --wait=false` (last flag wins, checked on v5.0.2: exit 0 after ~2 s, `web`/`css` `starting`) → exit 1, `web is not healthy`, no `App:`. The "deterministic form" sentence now says what the cases cover |
+| 2 | executor | major | `{{.Health}}` is unverified across versions; an empty value counts as unhealthy | accepted — checked on Compose v5.0.2: `healthy` for a healthy service (the `Health` key of `ps --format json`), empty with exit 0 for a stopped one, exit 1 for an unknown service. Recorded in Approach. The happy path is the first test of the template |
+| 3 | executor | major | The `web` no-healthcheck case vs port reuse: it is unclear which message wins, and whether the check runs on a reused port | accepted — `web` is checked first and the first failure is reported. The check runs whatever the port's source. Each case starts with `down` |
+| 4 | executor | major | The unhealthy case's two exit paths give different stderr, and the AC pins neither | accepted — the case asserts a non-zero exit and no `App:` line; its message is explicitly not pinned |
+| 5 | executor | minor | T8a/T8b land after the PR is open; nothing says a CI re-run follows | accepted — `bin/et check` and a push after T8a/T8b; CI does not run `up` |
+| 6 | executor | minor | The roadmap says `tests` while the spec is in revision | accepted — this stage sets the row to `critique` |
+| 7 | executor | minor | The "in any state" check names no command | accepted — `docker ps -aq --filter label=com.docker.compose.project=et-smoke-other` is empty |
+| 8 | executor | minor | AC-3 is large; move the 130 s unhealthy case to its own target | rejected — it is the only case that runs the real `--wait-timeout` path, and AC-3 runs only in T9 (once, destructive) |
+| q1 | skeptic | open q | A partial `bin/et up db` would now always fail | decided (recommendation, see Open questions for the user) — `up` takes compose flags only (`up [flags]` in `bin/et help`); service names are unsupported |
+| q2 | skeptic | open q | A failing `ps` call is undefined; its stderr could break the AC-3 stderr rule | accepted — a failing `ps` counts as not healthy, and its stderr goes to `/dev/null` |
+| q3 | skeptic | open q | The `{{.Health}}` strings are assumed | accepted — see #2 |
+| q4 | skeptic | open q | After a failed post-check, the stack keeps running | accepted — stated: left running for `bin/et logs`, and `bin/et down` stops it |
+| q5 | executor | open q | `{{.Health}}` on older compose / the CI runner's version | answered — CI runs `bin/et check`, not `up`; the dev host's compose is the one that matters |
+
+## Round 7 — revision 4, re-run 1 of 2
+**plan-skeptic:** concerns · **plan-executor:** concerns (1 major each; labels match) → no
+re-run
+
+| # | Critic | Severity | Finding | Resolution |
+|---|---|---|---|---|
+| 1 | skeptic | major | One-off `bin/et rails/console/check` containers inherit `web`'s healthcheck and stay `starting`. If `ps` lists them, `up` fails a healthy stack | accepted after a check on Compose v5.0.2: plain `ps web` lists only `event-tickets-web-1`, and `ps -a` adds `event-tickets-web-run-…` (`starting`). Approach pins plain `ps`, never `-a`. New AC-3 *one-off running* case: `up` while `docker compose run --rm -T web sleep 120` runs → exit 0 and `App:` |
+| 2 | executor | major | The post-check dies silently under `set -e` if `ps` fails, unless written with `\|\|` | accepted — Approach: `h=$(… 2>/dev/null) \|\| h=""`, as step 2 does for `docker compose port` |
+| 3 | both | minor | *Still starting* can flake: Rails may pass `/up` before `ps` runs | accepted — the override also gives `web` `sleep infinity` and `start_period: 300s`, so both stay `starting` every time |
+| 4 | executor | minor | Flags that start or wait for nothing (`--wait=false`, `--no-start`, `--dry-run`, `--help`) fail the post-check | accepted — stated as unsupported, no code for them. `--wait=false` is only the test's way in |
+| 5 | executor | minor | T8a placement is vague; `.env` is not covered | accepted — right after `bin/et`'s `cd` to the repo root. `.env` is out of scope (none exists, `/.env*` is gitignored) |
+| 6 | executor | minor | T9's single run: how failures are re-run | accepted — one `spec/smoke/skeleton.sh AC-1 AC-3` run. A failure → fix, commit, re-run that command, after T6–T8b are committed |
+| 7 | executor | minor | Open questions read "_none_" followed by 5 decisions | accepted — new `## Decisions` section; Open questions is `_none_` |
+| 8 | skeptic | minor | No case catches a skipped `\|\|` on `ps` | partly — the Approach sentence (#2) is the fix. A static grep guard was rejected: the exact shell form is the coder's choice, and a grep on it would pin the wording, not the behaviour |
+| q1 | skeptic | open q | Does T9 need to catch the exit-0 timeout? | answered in AC-3 — the four post-check cases stand in for it, and a T9 run where compose exits non-zero at the timeout is enough |
+| q2 | executor | open q | Brakeman / advisory DB updates can turn CI red | already accepted at the first gate (security-gate non-determinism) |
+
 ## Conflicts for the user
 - _none_ — the critics did not contradict each other.
 
 ## Open questions for the user
 
-Revision 3 (this gate):
+Revision 4 (this gate):
+- **What `bin/et up` accepts** (skeptic round 6 q1, executor round 7 #4). With the post-check,
+  `up` fails unless both `web` and `css` end up healthy. So `bin/et up db` and flags that skip
+  starting or waiting (`--no-start`, `--wait=false`, `--dry-run`) now always fail.
+  Recommendation, already written into the spec: `up` starts the whole stack and always waits;
+  its args are compose flags (`up [flags]` in `bin/et help`); the rest is unsupported, with no
+  code for it. Alternative: check only the services this `up` started, which means parsing
+  compose args in bash for a use nobody has asked for.
+
+Revision 3 (third gate, decided below):
 - **`COMPOSE_PROJECT_NAME` in `bin/et`** (skeptic, round 5): `bin/et` passes compose env vars
   through, so a value exported for another project makes `bin/et down` / `setup` / `rspec` act
   on that project's containers and DBs. Recommendation: `bin/et` unsets `COMPOSE_PROJECT_NAME`

@@ -9,7 +9,7 @@ Each `/et-*` stage updates the row of its feature.
 
 | # | Step | Feature folder | Status | Scope |
 |---|---|---|---|---|
-| 1 | Skeleton | `01-skeleton` | tests | `rails new` with Postgres and Tailwind, Docker Compose, `bin/et`, RSpec, RuboCop, GitHub Actions, empty README with badges. Light pipeline mode: smoke checks instead of feature tests |
+| 1 | Skeleton | `01-skeleton` | critique | `rails new` with Postgres and Tailwind, Docker Compose, `bin/et`, RSpec, RuboCop, GitHub Actions, empty README with badges. Light pipeline mode: smoke checks instead of feature tests |
 | 2 | Users and roles | `02-users-roles` | todo | Authentication, Pundit, seed accounts |
 | 3 | Events | `03-events` | todo | Event and ticket type CRUD, catalog with search |
 | 4 | Purchase | `04-purchase` | todo | Hold with locking, fake payment, `ExpireOrderJob`, concurrency test |

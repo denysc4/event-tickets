@@ -4,8 +4,10 @@
 gets a running Rails 8.1 app on Postgres 17 with RSpec, RuboCop, Brakeman, bundler-audit and a
 CI that runs the same checks — with no Ruby on the host.
 **Roadmap step:** [1 — Skeleton](../../roadmap.md)
-**Status:** approved (revision 3, 2026-11-29: AC-3 stderr wording, critique round 5 applied,
-`bin/et` unsets `COMPOSE_PROJECT_NAME`; approved at the third gate 2026-11-29.
+**Status:** critiqued (revision 4, 2026-11-30, critique rounds 6–7: `bin/et up` checks `web` and `css` health after
+compose returns, T8b, the user's decision A after `/et-tests` revision 3. Revision 3 — AC-3
+stderr wording, critique round 5, `bin/et` unsets `COMPOSE_PROJECT_NAME` — was approved at the
+third gate 2026-11-29.
 Revision 2 — SimpleCov paths, free port for `bin/et up`, critique rounds 3–4 — was approved at
 the second gate 2026-11-29)
 **Mode:** light (smoke checks instead of feature tests, see [pipeline.md](../../pipeline.md#light-mode-roadmap-step-1-only))
@@ -72,11 +74,39 @@ project would make the raw `down -v` delete that project's volumes.
   command replaced by `["sleep", "infinity"]` through an override file in the scratchpad
   (`COMPOSE_FILE=docker-compose.yml:<override>`, which `bin/et` passes on to compose — the
   tracked `docker-compose.yml` is never edited), `bin/et up` exits non-zero within
-  ~130 s (the 120 s `--wait-timeout` plus start-up).
+  ~130 s (the 120 s `--wait-timeout` plus start-up) and prints no `App:` line. That holds even
+  when compose itself exits 0 at the timeout, which Compose v5.0.2 did in 1 of 5 runs (test
+  plan, *Compose wait timeout*). The stderr message is not pinned here: compose's own timeout
+  message on the usual path, `css is not healthy` on the exit-0 path.
+
+  *Post-check cases (revision 4):* compose returns 0 while a service is not `healthy`. These
+  are deterministic ways to reach the state that the exit-0 timeout reaches by chance. Each
+  starts with `bin/et down` and uses an override in the scratchpad:
+  - *still starting:* an override gives both `web` and `css` `command: ["sleep", "infinity"]`
+    and `healthcheck.start_period: 300s`, keeping their real probes. Probe failures inside the
+    start period do not count, so both stay `starting`. Then `bin/et up --wait=false` runs: the
+    flag comes after `--wait` in the compose call and the last one wins (checked on Compose
+    v5.0.2: exit 0 after ~2 s, `web` and `css` both `starting`). → `bin/et up` exits 1, stderr
+    has `web is not healthy` (`web` is checked first), stdout has no `App:` line. `--wait=false`
+    is only the test's way in, not a supported flag (see Approach);
+  - *no healthcheck, `css`:* `css` runs `sleep infinity` with `healthcheck: disable: true`, so
+    compose counts the running container as ready and its `Health` is empty → exits 1,
+    `css is not healthy` on stderr, no `App:` line;
+  - *no healthcheck, `web`:* `web` with `healthcheck: disable: true`, `css` the real watcher →
+    exits 1, `web is not healthy` on stderr, no `App:` line;
+  - *one-off running:* no override. While `docker compose run --rm -T web sleep 120` runs in the
+    background, `bin/et up` exits 0 and prints `App:`. The one-off inherits `web`'s healthcheck
+    and stays `starting`, so the post-check must not count it.
+
+  These cases stand in for the exit-0 timeout, which T9 does not need to catch: a T9 run where
+  compose exits non-zero at the timeout is enough.
 
   *Project name case:* with `COMPOSE_PROJECT_NAME=et-smoke-other` exported, `bin/et up` exits 0
-  and every running container carries the label `com.docker.compose.project=event-tickets`
-  (none `et-smoke-other`); `bin/et down` then leaves nothing of either project running.
+  and every container carries the label `com.docker.compose.project=event-tickets`
+  (`docker ps -aq --filter label=com.docker.compose.project=et-smoke-other` is empty, so none
+  in any state). While the stack runs, a second `bin/et up` exits 0
+  with the same port, and `bin/et rails runner` reaches `event_tickets_development`, both with
+  the variable still exported. `bin/et down` then leaves nothing of either project running.
 
   The cases run from `spec/smoke/skeleton.sh` (written by `/et-tests`), which holds ports with
   background `nc -lk` processes and kills them on exit. The script targets the macOS dev host
@@ -206,7 +236,27 @@ project would make the raw `down -v` delete that project's volumes.
     --wait-timeout 120 "$@"` (not `exec`, so it can print afterwards) and on success prints
     `App: http://127.0.0.1:<port>` as the last stdout line (not `localhost`: clients try `::1`
     first, which may be another program the `127.0.0.1` probe does not see); on failure it exits
-    with compose's code. The port, in order:
+    with compose's code. *Revision 4:* when compose returns 0, it checks `web` and then `css`
+    with `docker compose ps --format '{{.Health}}' <service>` (stderr to `/dev/null`). The call
+    goes inside `|| h=""`, as step 2 does for `docker compose port`, so a failing `ps` reaches
+    the message under `set -e` instead of ending the script silently. It is plain `ps`, never
+    `ps -a`: on Compose v5.0.2 plain `ps web` lists only `event-tickets-web-1`, while `-a` also
+    lists one-off `bin/et rails/console/check` containers, which inherit `web`'s healthcheck and
+    stay `starting` (checked 2026-11-30; AC-3 one-off case). It runs whatever the port's source
+    (step 1, 2 or 3 below). The first service whose output is
+    anything but exactly `healthy` gets `<service> is not healthy (bin/et logs <service>)` on
+    stderr and exit 1, with no URL. That includes `starting`, `unhealthy`, empty (no
+    healthcheck, or the container is not running) and a failing `ps` call. The stack is left
+    running for `bin/et logs`, and `bin/et down` stops it. Checked on Compose v5.0.2
+    (2026-11-30): `{{.Health}}` prints `healthy` for a healthy service (the `Health` key of
+    `ps --format json`), and nothing with exit 0 for a stopped one. An unknown service makes
+    `ps` exit 1. Why: compose's own `--wait` cannot be trusted alone. Compose v5.0.2 once
+    exited 0 when the 120 s timeout expired, and it counts a service without a healthcheck as
+    ready. The check adds no stderr line on success, so AC-3's compose-only stderr rule holds.
+    `up` starts the whole stack and always waits for it. Its args are compose flags
+    (`bin/et help`: `up [flags]`). Service names (`bin/et up db`) and flags that start or wait
+    for nothing (`--wait=false`, `--no-start`, `--dry-run`, `--help`) are not supported: with the
+    post-check they fail on `web`, and no code is added for them. The port, in order:
     1. `ET_PORT` set and non-empty (empty counts as unset, as in compose's `${ET_PORT:-3000}`)
        → it must match `^[1-9][0-9]{0,4}$` and then `(( 10#$p <= 65535 ))` (the regex first, so
        `08` is not read as octal and a 20-digit value cannot overflow), else `ET_PORT must be a port number
@@ -320,7 +370,7 @@ project would make the raw `down -v` delete that project's volumes.
 
 ## Tasks
 
-Order: T1 → T2 → T3 → T3a → T4 → T5 → T6 → T7 → T8 → T8a → T9 (each needs the previous ones; T4/T5
+Order: T1 → T2 → T3 → T3a → T4 → T5 → T6 → T7 → T8 → T8a → T8b → T9 (each needs the previous ones; T4/T5
 were started before T3a was added — commit `efbfb89` — and finished after it in `3125b75`).
 
 - [x] T1 Bootstrap the Rails 8.1 app on Ruby 4.0 in a one-off container (command above, with
@@ -368,12 +418,22 @@ were started before T3a was added — commit `efbfb89` — and finished after it
   Local run line = `bin/et setup` / `bin/et up`); set ADR 0001 to `accepted` and add "one
   checkout per machine" (the fixed `event-tickets` project name is shared by every checkout and
   worktree) to its Consequences — AC-8
-- [ ] T8a `bin/et` unsets `COMPOSE_PROJECT_NAME` before any compose call (revision 3, critique
-  round 5); add a paragraph to `docs/lessons/2026-11-29-bin-et-entry-point.md` — one commit
+- [ ] T8a `bin/et` unsets `COMPOSE_PROJECT_NAME` once, right after its `cd` to the repo root and
+  before any compose call (revision 3, critique round 5). A `COMPOSE_PROJECT_NAME` in a `.env`
+  file is out of scope: there is none, and `.env` is gitignored; add a paragraph to `docs/lessons/2026-11-29-bin-et-entry-point.md` — one commit
   (pipeline-change rule) — AC-3
-- [ ] T9 Run AC-1 and AC-3 (the four port cases, the project name case and the unhealthy case) once from a fresh
-  state via `spec/smoke/skeleton.sh`. Last task on purpose: the fresh state wipes the dev
-  volumes and image, so it runs after T6–T8 are checked — AC-1, AC-3
+- [ ] T8b `bin/et up` checks `web` and `css` health after compose returns 0 (revision 4, the
+  user's decision A of 2026-11-30); add a paragraph to
+  `docs/lessons/2026-11-29-bin-et-entry-point.md` and a third occurrence to
+  `docs/lessons/2026-11-29-verify-tool-output-assumptions.md` (compose's exit code after
+  `--wait-timeout`) — one commit (pipeline-change rule); `bin/et help` says `up [flags]`.
+  After T8a and T8b: `bin/et check` and a push to the PR. CI runs `bin/et check`, not `up`, so
+  CI's compose version does not affect the post-check — AC-3
+- [ ] T9 Run AC-1 and AC-3 (the four port cases, the project name case, the unhealthy case and the four post-check cases) once from a fresh
+  state with one `spec/smoke/skeleton.sh AC-1 AC-3` run (~10 min). A failure → fix it, commit,
+  re-run that same command (a new fresh state), not single cases. Last task on purpose: the
+  fresh state wipes the dev volumes and image, so it runs after T6–T8b are checked and
+  committed (the script clones HEAD) — AC-1, AC-3
 
 ## Out of scope
 
@@ -391,7 +451,18 @@ were started before T3a was added — commit `efbfb89` — and finished after it
 
 ## Open questions
 
-- _none_. Decided at the third critique gate (2026-11-29, user: `ok`, recommendation taken):
+- _none_.
+
+## Decisions
+
+- Revision 4 (2026-11-30, decided by the user after `/et-tests` revision 3 found it):
+  **compose's `--wait` exit code.** In AC-3's unhealthy case, `docker compose up -d --wait
+  --wait-timeout 120` exited 0 after the timeout in 1 of 5 runs (2 through `bin/et`, 3 raw;
+  Compose v5.0.2, Engine 29.2.1). `bin/et up` then printed the URL with `css` never healthy.
+  Chosen, option A: `bin/et up` checks `web` and `css` health itself (T8b, AC-3 no-healthcheck
+  cases). Not chosen, option B: accept the case as flaky and re-run AC-3 in T9, which would hide
+  an `up` that reports success on an unhealthy stack.
+- Decided at the third critique gate (2026-11-29, user: `ok`, recommendation taken):
   **`COMPOSE_PROJECT_NAME`** — `bin/et` unsets it (T8a, AC-3 project name case); the file's
   `name:` stays the single source until the backlog's per-checkout name replaces it. Not
   chosen: relying on "one checkout per machine" alone.
