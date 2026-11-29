@@ -1,6 +1,6 @@
 # Critique — 01-skeleton
 
-**Status:** approved (revision 2; rounds 1–2 approved 2026-11-29, rounds 3–4 approved
+**Status:** awaiting approval (revision 3, round 5; revision 2 — rounds 1–4 — was approved
 2026-11-29)
 
 ## Round 1
@@ -113,10 +113,34 @@ further re-run
 | 19 | skeptic | open q | Shared project name across checkouts | → open question for the user (same as round 3 #9) |
 | 20 | skeptic | open q | "`<P>` held → higher port" contradicts the all-held case when `<P>` = 3009 | accepted — that case is skipped when `<P>` = 3009 |
 
+## Round 5 — revision 3
+**plan-skeptic:** LGTM (2 minors) · **plan-executor:** LGTM (5 minors) → not blocking, no re-run
+
+| # | Critic | Severity | Finding | Resolution |
+|---|---|---|---|---|
+| 1 | skeptic | minor | Approach's `setup` chain says `bin/rails db:prepare`; with a forwarded `RAILS_ENV=test` the development DB is never prepared (`bin/et` itself already uses `RAILS_ENV=development`) | accepted — Approach says `RAILS_ENV=development bin/rails db:prepare` and why; matches `bin/et:98`, no code change |
+| 2 | skeptic + executor | minor | AC-3's stderr allow-list (`Container`/`Network`/`Volume`/`Image`) is unverified against compose's non-TTY output; `[+] Running`, `WARN` or build lines would fail it falsely | accepted — AC-3: `up` runs after `setup` (no build output); T9 confirms the list, another compose line extends the AC and `skeleton.sh` together. Executor's alternative (a deny-list of known `bin/et` strings) rejected — it would miss unknown noise such as a bash error |
+| 3 | executor | minor | Status says `draft` although earlier revisions were approved; T4/T5 notes say work is left though both are ticked | partly — `draft` was correct until this round (now `critiqued`); T4/T5 notes and the task-order sentence cleaned up (finished in `3125b75`) |
+| 4 | executor | minor | AC-3 port cases rely on BSD `nc` flags and would break on Linux | accepted — AC-3 says `skeleton.sh` targets the macOS dev host; CI does not run it |
+| 5 | executor | minor | AC-5 edits tracked files; an interrupted run could leave a dirty tree | accepted as wording — already implemented (`skeleton.sh` backs up and restores from an `EXIT` trap); AC-5 now says so |
+| 6 | executor | minor | Port selection is large for a skeleton | not changed — the user's second-gate decision; the executor records it only as a known cost |
+| 7 | executor | ambiguity | AC-6 Codecov UI check leaves no recorded evidence | rejected — T6a is done; the PR description is `/et-review`'s job, where the evidence can be linked |
+| 8 | executor | ambiguity | AC-7 badge URLs hard-code `denysc4/event-tickets` | rejected — the repo exists under that name (T6 done) |
+| 9 | skeptic | open q | An exported `COMPOSE_PROJECT_NAME` overrides `name: event-tickets`; the smoke script's raw `docker compose down -v` would then delete another project's volumes | accepted for the smoke script — "fresh state" requires `COMPOSE_PROJECT_NAME` unset (`skeleton.sh` must add it to its `unset` line). For `bin/et` itself → open question for the user |
+| 10 | skeptic | open q | Does a wording-only revision need re-approval? | answered — yes, this gate re-approves revision 3 (pipeline: a changed spec goes through critique) |
+
 ## Conflicts for the user
 - _none_ — the critics did not contradict each other.
 
 ## Open questions for the user
+
+Revision 3 (this gate):
+- **`COMPOSE_PROJECT_NAME` in `bin/et`** (skeptic, round 5): `bin/et` passes compose env vars
+  through, so a value exported for another project makes `bin/et down` / `setup` / `rspec` act
+  on that project's containers and DBs. Recommendation: `bin/et` unsets `COMPOSE_PROJECT_NAME`
+  (one line, plus a `skeleton.sh` check; the file's `name:` stays the single source until the
+  backlog's per-checkout name replaces it). Alternative: leave it to "one checkout per machine"
+  for step 1.
 
 Revision 2 (second gate, decided below):
 - **Port selection scope** (executor, round 4 major): keep the revision-2 design (probe

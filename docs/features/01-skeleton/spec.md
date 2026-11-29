@@ -4,8 +4,9 @@
 gets a running Rails 8.1 app on Postgres 17 with RSpec, RuboCop, Brakeman, bundler-audit and a
 CI that runs the same checks — with no Ruby on the host.
 **Roadmap step:** [1 — Skeleton](../../roadmap.md)
-**Status:** draft (revision 3, 2026-11-29: AC-3 stderr wording. Revision 2 — SimpleCov paths,
-free port for `bin/et up`, critique rounds 3–4 — was approved at the second gate 2026-11-29)
+**Status:** critiqued (revision 3, 2026-11-29: AC-3 stderr wording; critique round 5 applied.
+Revision 2 — SimpleCov paths, free port for `bin/et up`, critique rounds 3–4 — was approved at
+the second gate 2026-11-29)
 **Mode:** light (smoke checks instead of feature tests, see [pipeline.md](../../pipeline.md#light-mode-roadmap-step-1-only))
 **ADR:** [0001 — Develop and run CI inside Docker through `bin/et`](../../adr/0001-docker-everywhere-via-bin-et.md)
 
@@ -17,7 +18,9 @@ All are smoke checks run from the host shell, with `CI` unset unless stated. **"
 also remove `postgres:17`, which another local project may be using, so `down` could fail —
 pulling Postgres is not what AC-1 proves), then a fresh `git clone` of the branch into a temporary directory (so no gitignored
 build output, `tmp/`, `log/` or `config/master.key` from the working copy). Both copies share
-the compose project name `event-tickets`.
+the compose project name `event-tickets`. The smoke script runs with `COMPOSE_PROJECT_NAME`
+unset: compose lets it override the file's `name:`, so a value left exported from another
+project would make the raw `down -v` delete that project's volumes.
 
 - **AC-1 Setup.** Given a fresh state and Docker running (`docker image inspect
   event-tickets-dev` fails), when `bin/et setup` runs, then it exits 0, the image
@@ -41,7 +44,10 @@ the compose project name `event-tickets`.
   (`docker ps --format '{{.Ports}}'` for `web` shows `127.0.0.1:<P>->3000/tcp` and no
   `0.0.0.0` / `[::]` binding), every stderr line of `up` is a compose progress line
   (`Container …`, `Network …`, `Volume …`, `Image …` — compose writes its progress to stderr)
-  and none comes from `bin/et` itself (no `Connection refused` or other probe noise), and
+  and none comes from `bin/et` itself (no `Connection refused` or other probe noise — `up` runs
+  after `setup`, so there is no image build output; the prefix list is confirmed in T9, and
+  another compose line seen there, e.g. `[+] Running` or a `WARN` line, extends the list here
+  and in `spec/smoke/skeleton.sh` together — it is not a `bin/et` bug), and
   `app/assets/builds/tailwind.css` exists and is non-empty (built by the `css` watcher —
   `setup` does not build CSS, so the file can come only from the watcher). A second `bin/et up`
   while the services run exits 0 and prints the same `<P>`. After `bin/et down` no
@@ -68,14 +74,17 @@ the compose project name `event-tickets`.
   ~130 s (the 120 s `--wait-timeout` plus start-up).
 
   The cases run from `spec/smoke/skeleton.sh` (written by `/et-tests`), which holds ports with
-  background `nc -lk` processes and kills them on exit.
+  background `nc -lk` processes and kills them on exit. The script targets the macOS dev host
+  (BSD `nc`, bash 3.2); CI does not run it.
 - **AC-4 Check passes.** On the skeleton, `bin/et check` runs `rubocop` → `brakeman` →
   `bundler-audit` → full `rspec`, in that order, and exits 0. RSpec runs the three smoke examples
   (`spec/requests/health_spec.rb`: `GET /up` → 200; `spec/smoke/environment_spec.rb`: the test DB
   is Postgres 17, and `RUBY_VERSION` equals `.ruby-version`), SimpleCov enforces line coverage
   ≥ 90% and writes `coverage/coverage.json`, whose file keys are repo-relative (`app/…`, none
   starting with `/`), so Codecov matches them to repo files without a path fix.
-- **AC-5 Check fails fast.** Each case is a temporary change, reverted after the check:
+- **AC-5 Check fails fast.** Each case is a temporary change, reverted after the check
+  (`spec/smoke/skeleton.sh` backs the files up and restores them from an `EXIT` trap, so an
+  interrupted run leaves the tree as it was):
   - `def smoke_offense = 'single quotes'` in `app/helpers/application_helper.rb`
     (`Style/StringLiterals`, enforced by omakase) → `bin/et check` exits non-zero and its output
     has the `==> rubocop` header but no `==> brakeman`, `==> bundler-audit` or `==> rspec`;
@@ -183,8 +192,9 @@ the compose project name `event-tickets`.
   down` stops it. Subcommands:
   - `help`; `build` (`docker compose build` — needed only after a `Dockerfile.dev` change or a
     Ruby/OS-package bump);
-  - `setup` — in `web`: `bundle check || bundle install` → `bin/rails db:prepare` →
-    `RAILS_ENV=test bin/rails db:prepare`. Explicit chain instead of the generated `bin/setup`
+  - `setup` — in `web`: `bundle check || bundle install` →
+    `RAILS_ENV=development bin/rails db:prepare` → `RAILS_ENV=test bin/rails db:prepare` (both
+    explicit: a forwarded `RAILS_ENV=test` must not leave the development DB unprepared). Explicit chain instead of the generated `bin/setup`
     (which also starts a server and clears logs); `bin/setup` stays as generated but `bin/et`
     does not call it. Re-run after pulling `Gemfile` changes;
   - `up` — picks the host port, then `ET_PORT=<port> docker compose up -d --wait
@@ -303,7 +313,7 @@ the compose project name `event-tickets`.
 ## Tasks
 
 Order: T1 → T2 → T3 → T3a → T4 → T5 → T6 → T7 → T8 → T9 (each needs the previous ones; T4/T5
-were implemented before T3a was added — commit `efbfb89` — and are ticked once their checks pass).
+were started before T3a was added — commit `efbfb89` — and finished after it in `3125b75`).
 
 - [x] T1 Bootstrap the Rails 8.1 app on Ruby 4.0 in a one-off container (command above, with
   `--skip`); add linux platforms to `Gemfile.lock` and check `tailwindcss-ruby` resolves for
@@ -327,11 +337,11 @@ were implemented before T3a was added — commit `efbfb89` — and are ticked on
   Commands row for `up` mentions `ET_PORT` and drops `http://localhost:3000`; add a paragraph to
   `docs/lessons/2026-11-29-bin-et-entry-point.md` — one commit (pipeline-change rule) — AC-3,
   AC-8
-- [x] T4 *(done in `efbfb89` except the comment fix and its checks)* RSpec + SimpleCov: gems, `rspec:install`, the smoke specs (health, Postgres 17, Ruby
+- [x] T4 RSpec + SimpleCov: gems, `rspec:install`, the smoke specs (health, Postgres 17, Ruby
   version), CI-only coverage threshold, JSON formatter (repo-relative keys; the
   `spec/spec_helper.rb` comment no longer mentions `codecov.yml` or `/rails/` paths);
   `.gitignore` has `coverage/` — AC-4, AC-5
-- [x] T5 *(done in `efbfb89`; left: run the three AC-5 cases as written now)* `bin/et check` (fail-fast chain with `echo` step headers); rubocop-rails-omakase,
+- [x] T5 `bin/et check` (fail-fast chain with `echo` step headers); rubocop-rails-omakase,
   brakeman and bundler-audit pass on the generated app (fix offenses, do not disable cops); run
   the three AC-5 cases — AC-4, AC-5
 - [x] T6 Create the public repo `denysc4/event-tickets` and `origin`; check `config/master.key`
@@ -370,7 +380,12 @@ were implemented before T3a was added — commit `efbfb89` — and are ticked on
 
 ## Open questions
 
-- _none_. Revision 3 (2026-11-29, decided by the user after `/et-tests` revision 2 flagged it as
+- **`COMPOSE_PROJECT_NAME` in `bin/et`** (critique round 5, for the user): `bin/et` passes
+  compose env vars through, so an exported `COMPOSE_PROJECT_NAME` from another project makes
+  `bin/et down` / `setup` act on that project. Recommendation: `bin/et` unsets it (one line; the
+  file's `name:` stays the single source until the backlog's per-checkout name replaces it) —
+  or leave it to "one checkout per machine" for step 1.
+- Revision 3 (2026-11-29, decided by the user after `/et-tests` revision 2 flagged it as
   a spec deviation): AC-3's "`up` prints nothing on stderr" could not pass —
   `docker compose up -d --wait` writes its progress lines to stderr. AC-3 now allows exactly
   those lines and nothing from `bin/et`, which is what `no_probe_noise` in
