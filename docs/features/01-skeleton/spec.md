@@ -4,7 +4,8 @@
 gets a running Rails 8.1 app on Postgres 17 with RSpec, RuboCop, Brakeman, bundler-audit and a
 CI that runs the same checks — with no Ruby on the host.
 **Roadmap step:** [1 — Skeleton](../../roadmap.md)
-**Status:** critiqued (revision 3, 2026-11-29: AC-3 stderr wording; critique round 5 applied.
+**Status:** approved (revision 3, 2026-11-29: AC-3 stderr wording, critique round 5 applied,
+`bin/et` unsets `COMPOSE_PROJECT_NAME`; approved at the third gate 2026-11-29.
 Revision 2 — SimpleCov paths, free port for `bin/et up`, critique rounds 3–4 — was approved at
 the second gate 2026-11-29)
 **Mode:** light (smoke checks instead of feature tests, see [pipeline.md](../../pipeline.md#light-mode-roadmap-step-1-only))
@@ -72,6 +73,10 @@ project would make the raw `down -v` delete that project's volumes.
   (`COMPOSE_FILE=docker-compose.yml:<override>`, which `bin/et` passes on to compose — the
   tracked `docker-compose.yml` is never edited), `bin/et up` exits non-zero within
   ~130 s (the 120 s `--wait-timeout` plus start-up).
+
+  *Project name case:* with `COMPOSE_PROJECT_NAME=et-smoke-other` exported, `bin/et up` exits 0
+  and every running container carries the label `com.docker.compose.project=event-tickets`
+  (none `et-smoke-other`); `bin/et down` then leaves nothing of either project running.
 
   The cases run from `spec/smoke/skeleton.sh` (written by `/et-tests`), which holds ports with
   background `nc -lk` processes and kills them on exit. The script targets the macOS dev host
@@ -231,7 +236,10 @@ project would make the raw `down -v` delete that project's volumes.
 
   Beyond the list planned in `CLAUDE.md` it adds `build` (CI cache + Dockerfile changes),
   `bundle` (adding gems without host Ruby), `logs` (`up` is detached) and `help` (AC-2);
-  `COMPOSE_FILE` and other compose env vars pass through untouched;
+  `COMPOSE_FILE` and other compose env vars pass through untouched, except
+  `COMPOSE_PROJECT_NAME`, which `bin/et` unsets so the file's `name: event-tickets` always wins
+  (an exported value from another project would otherwise point every subcommand at that
+  project's containers and DBs);
   approving this spec approves that list. `bin/et` and `CLAUDE.md` are pipeline files, so T3
   commits `bin/et`, the `CLAUDE.md` Commands section and a lesson together; T3a does the same for
   the port selection (`bin/et`, `ET_PORT` in Commands, a paragraph added to the T3 lesson).
@@ -312,7 +320,7 @@ project would make the raw `down -v` delete that project's volumes.
 
 ## Tasks
 
-Order: T1 → T2 → T3 → T3a → T4 → T5 → T6 → T7 → T8 → T9 (each needs the previous ones; T4/T5
+Order: T1 → T2 → T3 → T3a → T4 → T5 → T6 → T7 → T8 → T8a → T9 (each needs the previous ones; T4/T5
 were started before T3a was added — commit `efbfb89` — and finished after it in `3125b75`).
 
 - [x] T1 Bootstrap the Rails 8.1 app on Ruby 4.0 in a one-off container (command above, with
@@ -360,7 +368,10 @@ were started before T3a was added — commit `efbfb89` — and finished after it
   Local run line = `bin/et setup` / `bin/et up`); set ADR 0001 to `accepted` and add "one
   checkout per machine" (the fixed `event-tickets` project name is shared by every checkout and
   worktree) to its Consequences — AC-8
-- [ ] T9 Run AC-1 and AC-3 (the four port cases and the unhealthy case) once from a fresh
+- [ ] T8a `bin/et` unsets `COMPOSE_PROJECT_NAME` before any compose call (revision 3, critique
+  round 5); add a paragraph to `docs/lessons/2026-11-29-bin-et-entry-point.md` — one commit
+  (pipeline-change rule) — AC-3
+- [ ] T9 Run AC-1 and AC-3 (the four port cases, the project name case and the unhealthy case) once from a fresh
   state via `spec/smoke/skeleton.sh`. Last task on purpose: the fresh state wipes the dev
   volumes and image, so it runs after T6–T8 are checked — AC-1, AC-3
 
@@ -380,11 +391,10 @@ were started before T3a was added — commit `efbfb89` — and finished after it
 
 ## Open questions
 
-- **`COMPOSE_PROJECT_NAME` in `bin/et`** (critique round 5, for the user): `bin/et` passes
-  compose env vars through, so an exported `COMPOSE_PROJECT_NAME` from another project makes
-  `bin/et down` / `setup` act on that project. Recommendation: `bin/et` unsets it (one line; the
-  file's `name:` stays the single source until the backlog's per-checkout name replaces it) —
-  or leave it to "one checkout per machine" for step 1.
+- _none_. Decided at the third critique gate (2026-11-29, user: `ok`, recommendation taken):
+  **`COMPOSE_PROJECT_NAME`** — `bin/et` unsets it (T8a, AC-3 project name case); the file's
+  `name:` stays the single source until the backlog's per-checkout name replaces it. Not
+  chosen: relying on "one checkout per machine" alone.
 - Revision 3 (2026-11-29, decided by the user after `/et-tests` revision 2 flagged it as
   a spec deviation): AC-3's "`up` prints nothing on stderr" could not pass —
   `docker compose up -d --wait` writes its progress lines to stderr. AC-3 now allows exactly

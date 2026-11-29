@@ -1,7 +1,7 @@
 # Critique — 01-skeleton
 
-**Status:** awaiting approval (revision 3, round 5; revision 2 — rounds 1–4 — was approved
-2026-11-29)
+**Status:** approved (revision 3; rounds 1–2 approved 2026-11-29, rounds 3–4 approved
+2026-11-29, round 5 approved 2026-11-29)
 
 ## Round 1
 **plan-skeptic:** concerns · **plan-executor:** blocking (labelled `concerns`, but 5 majors ≥ 2 →
@@ -140,7 +140,7 @@ Revision 3 (this gate):
   on that project's containers and DBs. Recommendation: `bin/et` unsets `COMPOSE_PROJECT_NAME`
   (one line, plus a `skeleton.sh` check; the file's `name:` stays the single source until the
   backlog's per-checkout name replaces it). Alternative: leave it to "one checkout per machine"
-  for step 1.
+  for step 1. **Decided below: unset.**
 
 Revision 2 (second gate, decided below):
 - **Port selection scope** (executor, round 4 major): keep the revision-2 design (probe
@@ -173,3 +173,10 @@ recommendations are taken.
 - **Shared compose project name:** `name: event-tickets` stays for step 1. T8 adds "one checkout
   per machine" to ADR 0001's Consequences (spec T8 updated). The per-checkout project name was
   added to `docs/backlog.md` in this commit.
+
+## Decisions — third gate (2026-11-29)
+User replied `ok`: revision 3 is approved and the recommendation is taken.
+- **`COMPOSE_PROJECT_NAME`:** `bin/et` unsets it before any compose call. Spec: Approach states
+  it, AC-3 gains a project name case (`COMPOSE_PROJECT_NAME=et-smoke-other` exported → only
+  `event-tickets` containers run), new task T8a (code + lesson paragraph, one commit) before T9.
+  `/et-tests` also adds `COMPOSE_PROJECT_NAME` to the `unset` line of `spec/smoke/skeleton.sh`.
