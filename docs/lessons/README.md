@@ -31,6 +31,8 @@ One file per lesson: `YYYY-MM-DD-<slug>.md`
 
 Newest first.
 
+- [2026-11-30 — Re-critique a revised spec on its diff](2026-11-30-diff-scoped-re-critique.md)
+- [2026-11-30 — A review finding counts only once it reproduces](2026-11-30-reproduce-review-findings.md)
 - [2026-11-29 — Verify a tool's output before writing checks against it](2026-11-29-verify-tool-output-assumptions.md)
 - [2026-11-29 — `bin/et` is the single entry point](2026-11-29-bin-et-entry-point.md)
 - [2026-11-29 — Recompute critic verdicts](2026-11-29-recompute-critic-verdicts.md)

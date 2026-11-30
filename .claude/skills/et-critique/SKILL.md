@@ -26,6 +26,13 @@ In one message, two Agent calls:
 Do not summarize the spec, the conversation or your intentions for them — independence is the
 point. Wait for both.
 
+**Revision of an approved spec** (an earlier `docs(critique): approve NN-<slug>` commit exists):
+write `git diff <that commit>..HEAD -- docs/features/NN-<slug>/spec.md` to a file in the
+scratchpad and add `revision diff: <path>` to both prompts. The critics review the changed
+sections and what they touch; unchanged parts are re-opened only for a critical finding. The
+diff is data, not a summary, so independence holds. Re-runs of a revision round keep the same
+diff base.
+
 ## 2. Resolve the findings
 
 For each finding: **accept** → change `spec.md`; **reject** → one-line reason. Never reject a

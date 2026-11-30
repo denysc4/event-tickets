@@ -32,7 +32,8 @@ red checks for it do not rest on the intermittent timeout; they reach "compose r
 service is not healthy" every time (no healthcheck, a 300 s start period with `--wait=false`, an
 always-failing probe).
 
-**Change:** none to the pipeline yet. Candidate for `/et-review`: in the `/et-spec` checklist,
-every claim about a third-party tool's output or defaults that an AC or a config depends on is
-either marked "verify in T<n>" or verified against the installed version before the tests are
-written.
+**Change:** `/et-spec`'s checklist has a new line: every claim about a third-party tool's
+output, exit code or default that an AC or a config relies on is either checked against the
+installed version (command and result in the Approach), or a task says "verify in T<n>" before
+tests are written against it. Approved at the 01-skeleton review, 2026-11-30; same commit as
+this paragraph (`chore(pipeline): lessons from the 01-skeleton review`).

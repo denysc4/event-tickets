@@ -25,6 +25,11 @@ fresh context; do not pre-explain the code to it. Then check yourself, against `
 
 ## 2. Fix
 
+A finding is **confirmed** only when its failure scenario was reproduced, or, when reproducing
+it is impractical (needs production, another OS, a later feature), its claim was checked against
+the installed gem's or tool's source. A finding that does not reproduce is rejected in
+`review.md` with the command that was run and what it showed.
+
 Fix each confirmed finding (commit `fix: NN-<slug> — <finding>`), re-run the related specs, then
 `bin/et check`. A finding that needs a design change → stop and ask the user.
 

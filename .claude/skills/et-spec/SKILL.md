@@ -64,6 +64,9 @@ Go through it and fix the spec until every line holds; report the result in the 
 - [ ] Each invariant in CLAUDE.md is either untouched or the Approach says how it is kept.
 - [ ] Every new action has a Pundit policy rule; every new table has its constraints/indexes.
 - [ ] Names in the spec (files, classes, columns, gems) exist or are marked as new.
+- [ ] Every claim about a third-party tool's output, exit code or default that an AC or a config
+  relies on is either checked against the installed version (command and result in the
+  Approach), or a task says "verify in T<n>" before tests are written against it.
 - [ ] Open questions contain nothing the critics would need answered to judge the spec.
 
 ## 4. Commit and hand off

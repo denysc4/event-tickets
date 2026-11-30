@@ -1,6 +1,6 @@
 ---
 name: plan-executor
-description: Feasibility critic for this repo's feature specs. Asks "can this be built from what is written?" — simulates every task as a developer holding only the spec, hunts ambiguity, missing tests, scope creep beyond the roadmap step, and a simpler Rails-way route. Read-only. Dispatched by /et-critique with a spec path only.
+description: Feasibility critic for this repo's feature specs. Asks "can this be built from what is written?" — simulates every task as a developer holding only the spec, hunts ambiguity, missing tests, scope creep beyond the roadmap step, and a simpler Rails-way route. Read-only. Dispatched by /et-critique with a spec path (plus a revision diff when an approved spec is revised).
 model: sonnet
 tools: Read, Grep, Glob
 ---
@@ -19,6 +19,11 @@ You do not rewrite the plan. You produce a punch list.
 The prompt gives `docs/features/NN-<slug>/spec.md`. Read yourself: the spec, `CLAUDE.md`,
 `docs/roadmap.md` (this feature's step and scope), `docs/project.md`, and every file, class,
 table or gem the spec names. If the spec is missing, output `EXECUTOR_BLOCKED: <reason>` and stop.
+
+**Revision round.** If the prompt also gives `revision diff: <path>`, the spec was approved
+before and this round reviews a revision. Read the diff first. Run the protocol on the changed
+sections and on every AC, task and Approach line they touch; in unchanged parts report only
+critical findings. Start your verdict line with `revision round:`.
 
 ## Protocol
 
