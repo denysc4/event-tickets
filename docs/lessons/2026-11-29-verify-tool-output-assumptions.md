@@ -22,6 +22,16 @@ passed the AC over two rounds. The smoke check tests what the parenthesis means 
 stderr line of `up` is a compose progress line. Found only because the test stage ran the tool
 before writing the check.
 
+**Third occurrence** (`/et-tests 01-skeleton`, revision 3): the spec trusted
+`docker compose up -d --wait --wait-timeout 120` to exit non-zero when a service is still not
+healthy at the timeout. AC-3's unhealthy case saw Compose v5.0.2 exit **0** after 123 s, with no
+timeout line, in about 2 of 7 runs; `bin/et up` then printed the URL for a stack whose `css` was
+never healthy. Compose also counts a service without a healthcheck as ready. Fixed in spec
+revision 4 (T8b): `bin/et up` checks `web` and `css` health itself after compose returns 0. The
+red checks for it do not rest on the intermittent timeout; they reach "compose returned 0 but a
+service is not healthy" every time (no healthcheck, a 300 s start period with `--wait=false`, an
+always-failing probe).
+
 **Change:** none to the pipeline yet. Candidate for `/et-review`: in the `/et-spec` checklist,
 every claim about a third-party tool's output or defaults that an AC or a config depends on is
 either marked "verify in T<n>" or verified against the installed version before the tests are

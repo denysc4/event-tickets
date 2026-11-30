@@ -422,7 +422,7 @@ were started before T3a was added — commit `efbfb89` — and finished after it
   before any compose call (revision 3, critique round 5). A `COMPOSE_PROJECT_NAME` in a `.env`
   file is out of scope: there is none, and `.env` is gitignored; add a paragraph to `docs/lessons/2026-11-29-bin-et-entry-point.md` — one commit
   (pipeline-change rule) — AC-3
-- [ ] T8b `bin/et up` checks `web` and `css` health after compose returns 0 (revision 4, the
+- [x] T8b `bin/et up` checks `web` and `css` health after compose returns 0 (revision 4, the
   user's decision A of 2026-11-30); add a paragraph to
   `docs/lessons/2026-11-29-bin-et-entry-point.md` and a third occurrence to
   `docs/lessons/2026-11-29-verify-tool-output-assumptions.md` (compose's exit code after

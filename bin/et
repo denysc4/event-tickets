@@ -11,7 +11,7 @@ Commands:
   help              Show this help
   build             Rebuild the dev image (after a Dockerfile.dev change or a Ruby bump)
   setup             Install gems, prepare the development and test databases (idempotent)
-  up [args]         Start db, web and the css watcher, wait until healthy, print the app URL
+  up [flags]        Start db, web and the css watcher, wait until healthy, print the app URL
   down [args]       Stop and remove the containers (args go to docker compose down)
   logs [service]    Follow the logs of the running services
   rails <args>      Run bin/rails in the web container
@@ -104,6 +104,14 @@ case "$cmd" in
     pick_port
     # Not exec: the URL is printed after compose returns; set -e exits with compose's code.
     ET_PORT=$PORT docker compose up -d --wait --wait-timeout 120 "$@"
+    # --wait alone is not trusted: Compose v5.0.2 once exited 0 when the timeout expired, and it
+    # counts a service without a healthcheck as ready. Plain `ps`, never `ps -a`: -a also lists
+    # one-off web containers (bin/et rails/console/check), which inherit web's healthcheck and
+    # stay `starting`. `|| h=""`: a failing ps must reach the message, not end the script (set -e).
+    for s in web css; do
+      h=$(docker compose ps --format '{{.Health}}' "$s" 2>/dev/null) || h=""
+      if [ "$h" != healthy ]; then echo "$s is not healthy (bin/et logs $s)" >&2; exit 1; fi
+    done
     echo "App: http://127.0.0.1:$PORT" ;;
   down) exec docker compose down "$@" ;;
   logs) exec docker compose logs -f "$@" ;;

@@ -43,3 +43,15 @@ subcommand to that project: `up` created `et-smoke-other-*` containers and an em
 database. Easy to break: an `env -u` on each call, or an `unset` only in the `up`/`down`
 branches, misses `pick_port`'s `docker compose port` and the `docker compose run` subcommands —
 AC-3's project name case runs `up`, a second `up` and `rails runner` to catch that.
+
+**Later (T8b, spec revision 4):** `bin/et up` no longer trusts compose's `--wait` alone. When
+compose returns 0, it reads `docker compose ps --format '{{.Health}}'` for `web`, then `css`, and
+the first one that is not exactly `healthy` gets `<service> is not healthy (bin/et logs
+<service>)` on stderr, exit 1 and no URL; the stack stays up for `bin/et logs`. Why: Compose
+v5.0.2 sometimes exited 0 when `--wait-timeout` expired (see the tool-output lesson), and it
+counts a service without a healthcheck as ready. `up`'s args are now documented as compose
+flags (`up [flags]`); service names and flags that start or wait for nothing are not supported.
+Easy to break: use plain `ps`, never `ps -a` (it also lists one-off `web` containers from
+`bin/et rails/console/check`, which inherit the healthcheck and stay `starting`); put the call
+inside `|| h=""` so a failing `ps` reaches the message instead of ending the script under
+`set -e`; compare for equality with `healthy` (a substring match also accepts `unhealthy`).
