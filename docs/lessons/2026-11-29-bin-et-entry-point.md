@@ -55,3 +55,9 @@ Easy to break: use plain `ps`, never `ps -a` (it also lists one-off `web` contai
 `bin/et rails/console/check`, which inherit the healthcheck and stay `starting`); put the call
 inside `|| h=""` so a failing `ps` reaches the message instead of ending the script under
 `set -e`; compare for equality with `healthy` (a substring match also accepts `unhealthy`).
+
+**Later (`/et-review`, finding 7):** `bin/et help` and `CLAUDE.md` said `RAILS_ENV` and `CI`
+are forwarded from the host. That holds only for one-off commands (`docker compose run -e …`):
+`up` starts the compose services, whose environment does not read either variable, so `web`
+and `css` always run development. The wording now says "to one-off commands (not to `up`'s
+services)". Forwarding into `up` was not added — nothing needs a non-development server yet.

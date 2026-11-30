@@ -49,7 +49,8 @@ Details: [ADR 0001](docs/adr/0001-docker-everywhere-via-bin-et.md).
 | `bin/et build` | Rebuild the dev image — only after a `Dockerfile.dev` change or a Ruby/OS-package bump |
 | `bin/et check` | rubocop → brakeman → bundler-audit → full rspec with the 90% coverage gate; stops at the first failure |
 
-`RAILS_ENV` and `CI` are forwarded from the host; `rspec` and `check` always use test. One-off
+`RAILS_ENV` and `CI` are forwarded from the host to one-off commands (not to `up`'s services,
+which always run development); `rspec` and `check` always use test. One-off
 commands start `db` and leave it running until `bin/et down`. `check` needs network (Brakeman
 `--ensure-latest`, bundler-audit `--update`).
 
