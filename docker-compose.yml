@@ -1,0 +1,59 @@
+# Local development and CI (ADR 0001). Use it through bin/et, not docker compose directly.
+name: event-tickets
+
+x-app: &app
+  build:
+    context: .
+    dockerfile: Dockerfile.dev
+  image: event-tickets-dev
+  volumes:
+    - .:/rails
+    - bundle:/usr/local/bundle
+  environment:
+    DB_HOST: db
+    DB_USER: postgres
+    DB_PASSWORD: postgres
+  depends_on:
+    db:
+      condition: service_healthy
+
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      # -h: probe over TCP. On a fresh volume the entrypoint first runs a socket-only init server,
+      # which a socket probe would report healthy before web can reach db:5432.
+      test: ["CMD", "pg_isready", "-U", "postgres", "-h", "127.0.0.1"]
+      interval: 2s
+      retries: 15
+
+  web:
+    <<: *app
+    command: ["sh", "-c", "rm -f tmp/pids/server.pid && exec bin/rails server -b 0.0.0.0 -p 3000"]
+    # Loopback only: the dev server shows full error pages. bin/et up sets ET_PORT.
+    ports:
+      - "127.0.0.1:${ET_PORT:-3000}:3000"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "localhost:3000/up"]
+      interval: 2s
+      start_period: 20s
+      retries: 15
+
+  css:
+    <<: *app
+    # [always] keeps the watcher alive without a TTY.
+    command: ["bin/rails", "tailwindcss:watch[always]"]
+    healthcheck:
+      test: ["CMD", "test", "-s", "app/assets/builds/tailwind.css"]
+      interval: 2s
+      start_period: 20s
+      retries: 15
+
+volumes:
+  pgdata:
+  bundle:

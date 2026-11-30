@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+# bin/et — the only way to run the app, its tools and CI (ADR 0001). Everything runs in Docker;
+# nothing needs Ruby on the host. Plain bash 3.2 (macOS /bin/bash): no mapfile, no assoc arrays.
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+Usage: bin/et <command> [args]
+
+Commands:
+  help              Show this help
+  build             Rebuild the dev image (after a Dockerfile.dev change or a Ruby bump)
+  setup             Install gems, prepare the development and test databases (idempotent)
+  up [flags]        Start db, web and the css watcher, wait until healthy, print the app URL
+  down [args]       Stop and remove the containers (args go to docker compose down)
+  logs [service]    Follow the logs of the running services
+  rails <args>      Run bin/rails in the web container
+  rspec [args]      Run RSpec (RAILS_ENV=test)
+  rubocop [args]    Run RuboCop
+  brakeman [args]   Run Brakeman
+  console           Open a Rails console
+  bash              Open a shell in the web container
+  bundle <args>     Run Bundler (gems go to the bundle volume, no rebuild needed)
+  check             rubocop, brakeman, bundler-audit, full rspec; stops at the first failure
+
+RAILS_ENV and CI are forwarded from the host to one-off commands when set (not to up's
+services, which always run development); rspec and check always use test.
+Run bin/et setup after pulling Gemfile changes.
+`up` serves on the first free port in 3000-3009 (or the one web already uses); ET_PORT=<port>
+overrides it.
+EOF
+}
+
+cmd=${1:-}
+case "$cmd" in
+  help) usage; exit 0 ;;
+  build | setup | up | down | logs | rails | rspec | rubocop | brakeman | console | bash | bundle | check) shift ;;
+  "") usage >&2; exit 1 ;;
+  *) printf 'bin/et: unknown command: %s\n\n' "$cmd" >&2; usage >&2; exit 1 ;;
+esac
+
+if ! docker info >/dev/null 2>&1; then
+  echo "Docker is not running" >&2
+  exit 1
+fi
+
+cd "$(dirname "$0")/.."
+# The file's `name: event-tickets` must win: an exported COMPOSE_PROJECT_NAME (left over from
+# another project) would point every compose call below at that project's containers and DBs.
+unset COMPOSE_PROJECT_NAME
+
+case "$cmd" in
+  rspec) RAILS_ENV=test ;;
+  check) RAILS_ENV=test CI=true ;;
+esac
+
+# -T unless both stdin and stdout are terminals, so CI and `bin/et check | tee log` get clean output.
+RUN_FLAGS=(--rm)
+if ! { [ -t 0 ] && [ -t 1 ]; }; then RUN_FLAGS+=(-T); fi
+ENV_FLAGS=()
+if [ -n "${RAILS_ENV:-}" ]; then ENV_FLAGS+=(-e "RAILS_ENV=$RAILS_ENV"); fi
+if [ -n "${CI:-}" ]; then ENV_FLAGS+=(-e "CI=$CI"); fi
+
+# valid_port VALUE — 1..65535 in decimal. The regex runs first, so "08" is not read as octal and
+# a 20-digit value cannot overflow the arithmetic.
+valid_port() { [[ $1 =~ ^[1-9][0-9]{0,4}$ ]] && (( 10#$1 <= 65535 )); }
+
+# pick_port — sets PORT for `up`: ET_PORT if given (used as is, a taken port fails in compose's
+# bind), else the port of this project's running web (so a second `up` recreates nothing), else
+# the first port in 3000-3009 where nothing accepts a connection on 127.0.0.1, the address web
+# binds. Wildcard listeners (Docker Desktop's *:3000) answer there too.
+pick_port() {
+  local out p
+  if [ -n "${ET_PORT:-}" ]; then
+    if ! valid_port "$ET_PORT"; then echo "ET_PORT must be a port number (1-65535)" >&2; exit 1; fi
+    PORT=$ET_PORT
+    return
+  fi
+  # `port` exits 1 when web is not running, hence the `if` (set -e).
+  if out=$(docker compose port web 3000 2>/dev/null); then
+    p=${out##*:}
+    if valid_port "$p"; then PORT=$p; return; fi
+  fi
+  for p in 3000 3001 3002 3003 3004 3005 3006 3007 3008 3009; do
+    # bash builtin, ~3 ms per port; stderr silenced: bash prints "Connection refused" per free port.
+    if ! (exec 3<>"/dev/tcp/127.0.0.1/$p") 2>/dev/null; then PORT=$p; return; fi
+  done
+  echo "No free port in 3000-3009; set ET_PORT=<port>" >&2
+  exit 1
+}
+
+# in_web cmd… — run a one-off web container (starts db as a dependency; `down` stops it).
+# ${a[@]+"${a[@]}"}: bash 3.2 treats an empty array as unbound under `set -u`.
+in_web() { exec docker compose run "${RUN_FLAGS[@]}" ${ENV_FLAGS[@]+"${ENV_FLAGS[@]}"} web "$@"; }
+
+case "$cmd" in
+  build) exec docker compose build "$@" ;;
+  setup)
+    # Explicit chain instead of bin/setup, which also clears logs and starts a server.
+    in_web bash -c 'set -e
+      bundle check >/dev/null || bundle install
+      RAILS_ENV=development bin/rails db:prepare
+      RAILS_ENV=test bin/rails db:prepare' ;;
+  up)
+    pick_port
+    # Not exec: the URL is printed after compose returns; set -e exits with compose's code.
+    ET_PORT=$PORT docker compose up -d --wait --wait-timeout 120 "$@"
+    # --wait alone is not trusted: Compose v5.0.2 once exited 0 when the timeout expired, and it
+    # counts a service without a healthcheck as ready. Plain `ps`, never `ps -a`: -a also lists
+    # one-off web containers (bin/et rails/console/check), which inherit web's healthcheck and
+    # stay `starting`. `|| h=""`: a failing ps must reach the message, not end the script (set -e).
+    for s in web css; do
+      h=$(docker compose ps --format '{{.Health}}' "$s" 2>/dev/null) || h=""
+      if [ "$h" != healthy ]; then echo "$s is not healthy (bin/et logs $s)" >&2; exit 1; fi
+    done
+    echo "App: http://127.0.0.1:$PORT" ;;
+  down) exec docker compose down "$@" ;;
+  logs) exec docker compose logs -f "$@" ;;
+  rails) in_web bin/rails "$@" ;;
+  rspec) in_web bundle exec rspec "$@" ;;
+  rubocop) in_web bin/rubocop "$@" ;;
+  brakeman) in_web bin/brakeman --no-pager "$@" ;;
+  console) in_web bin/rails console "$@" ;;
+  bash) in_web bash "$@" ;;
+  bundle) in_web bundle "$@" ;;
+  check)
+    # One container, fail-fast; the ==> headers show which step stopped the chain.
+    in_web bash -c 'echo "==> rubocop" && bin/rubocop &&
+      echo "==> brakeman" && bin/brakeman --no-pager &&
+      echo "==> bundler-audit" && bin/bundler-audit check --update &&
+      echo "==> rspec" && bundle exec rspec' ;;
+esac

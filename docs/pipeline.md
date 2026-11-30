@@ -64,7 +64,9 @@ missing artifact and the command that produces it.
 ## Critique loop (stage 2)
 
 1. Dispatch `plan-skeptic` and `plan-executor` **in parallel**, each with only the spec path —
-   neither sees the other's output or the conversation that produced the spec.
+   neither sees the other's output or the conversation that produced the spec. When an approved
+   spec is revised, both also get the revision's diff (from the last approval commit) and
+   review what changed; unchanged parts are re-opened only for a critical finding.
 2. Each returns `LGTM` / `concerns` / `blocking`. `blocking` = ≥1 critical or ≥2 major findings.
 3. Fix the spec for every finding you accept; write down why you reject the others.
 4. Any `blocking` → re-run both critics on the fixed spec. At most **2 re-runs**; still blocking
