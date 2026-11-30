@@ -217,15 +217,18 @@ fresh_state() {
   if [ -n "$(git status --porcelain)" ]; then
     printf '  note    uncommitted changes are not in the clone; it tests HEAD only\n'
   fi
+  # Clone before anything destructive, so a failed clone leaves the volumes and the image alone.
+  # Check out HEAD's commit, not a branch name: a detached HEAD has none.
+  CLONE="$WORK/clone"
+  if ! { git clone -q --no-checkout "$ROOT" "$CLONE" &&
+         git -C "$CLONE" checkout -q --detach "$(git -C "$ROOT" rev-parse HEAD)"; }; then
+    fail "git clone of HEAD into $CLONE"; CLONE=""; AC=$saved_ac; return 1
+  fi
   runc fresh-down docker compose -f "$ROOT/docker-compose.yml" down -v
   if ! rc_is 0; then fail "docker compose down -v (log: $WORK/fresh-down.log)"; AC=$saved_ac; return 1; fi
   if image_exists; then
     runc fresh-rmi docker rmi "$IMAGE"
     if ! rc_is 0; then fail "docker rmi $IMAGE (log: $WORK/fresh-rmi.log)"; AC=$saved_ac; return 1; fi
-  fi
-  CLONE="$WORK/clone"
-  if ! git clone -q --branch "$(git rev-parse --abbrev-ref HEAD)" "$ROOT" "$CLONE"; then
-    fail "git clone of HEAD into $CLONE"; CLONE=""; AC=$saved_ac; return 1
   fi
   pass "fresh state: containers, volumes and $IMAGE removed, clone at $CLONE"
   FRESH=1; AC=$saved_ac
