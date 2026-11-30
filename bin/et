@@ -44,6 +44,9 @@ if ! docker info >/dev/null 2>&1; then
 fi
 
 cd "$(dirname "$0")/.."
+# The file's `name: event-tickets` must win: an exported COMPOSE_PROJECT_NAME (left over from
+# another project) would point every compose call below at that project's containers and DBs.
+unset COMPOSE_PROJECT_NAME
 
 case "$cmd" in
   rspec) RAILS_ENV=test ;;

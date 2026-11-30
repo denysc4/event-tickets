@@ -418,7 +418,7 @@ were started before T3a was added — commit `efbfb89` — and finished after it
   Local run line = `bin/et setup` / `bin/et up`); set ADR 0001 to `accepted` and add "one
   checkout per machine" (the fixed `event-tickets` project name is shared by every checkout and
   worktree) to its Consequences — AC-8
-- [ ] T8a `bin/et` unsets `COMPOSE_PROJECT_NAME` once, right after its `cd` to the repo root and
+- [x] T8a `bin/et` unsets `COMPOSE_PROJECT_NAME` once, right after its `cd` to the repo root and
   before any compose call (revision 3, critique round 5). A `COMPOSE_PROJECT_NAME` in a `.env`
   file is out of scope: there is none, and `.env` is gitignored; add a paragraph to `docs/lessons/2026-11-29-bin-et-entry-point.md` — one commit
   (pipeline-change rule) — AC-3
