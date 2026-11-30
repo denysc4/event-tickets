@@ -67,6 +67,10 @@ Rails.application.configure do
   # Annotate rendered view with file names.
   config.action_view.annotate_rendered_view_with_filenames = true
 
+  # Requests reach Puma through Docker's port forward, so they come from the network gateway
+  # (e.g. 172.25.0.1), not 127.0.0.1. Safe: docker-compose.yml publishes web on 127.0.0.1 only.
+  config.web_console.allowed_ips = %w[172.16.0.0/12 192.168.0.0/16]
+
   # Uncomment if you wish to allow Action Cable access from any origin.
   # config.action_cable.disable_request_forgery_protection = true
 
