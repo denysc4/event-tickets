@@ -1,6 +1,9 @@
 # Test plan — 01-skeleton
 
-**Status:** red (revision 4 — spec revision 4: `bin/et up` health post-check, T8b, four AC-3
+**Status:** green (2026-11-30, `/et-code` after T8a `9f391b5` and T8b `517a530`: T9's
+`spec/smoke/skeleton.sh AC-1 AC-3` from a fresh state → `121 checks, 0 failed`; the default run
+(AC-2, AC-4–AC-8) → `129 checks, 0 failed`; `bin/et check` exit 0, 3 examples, line coverage
+10 / 10 (100%); PR #1 CI `pass`. Revision 4 — spec revision 4: `bin/et up` health post-check, T8b, four AC-3
 post-check cases, `up [flags]`. Revision 3 — spec revision 3: AC-3 project name case,
 `COMPOSE_PROJECT_NAME` unset, AC-3 stderr wording. Revision 2 — spec revision 2: repo-relative coverage paths, no
 `codecov.yml`, free port for `bin/et up`)

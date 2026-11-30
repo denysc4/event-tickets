@@ -429,7 +429,7 @@ were started before T3a was added — commit `efbfb89` — and finished after it
   `--wait-timeout`) — one commit (pipeline-change rule); `bin/et help` says `up [flags]`.
   After T8a and T8b: `bin/et check` and a push to the PR. CI runs `bin/et check`, not `up`, so
   CI's compose version does not affect the post-check — AC-3
-- [ ] T9 Run AC-1 and AC-3 (the four port cases, the project name case, the unhealthy case and the four post-check cases) once from a fresh
+- [x] T9 Run AC-1 and AC-3 (the four port cases, the project name case, the unhealthy case and the four post-check cases) once from a fresh
   state with one `spec/smoke/skeleton.sh AC-1 AC-3` run (~10 min). A failure → fix it, commit,
   re-run that same command (a new fresh state), not single cases. Last task on purpose: the
   fresh state wipes the dev volumes and image, so it runs after T6–T8b are checked and
