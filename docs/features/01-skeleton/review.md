@@ -1,10 +1,10 @@
 # Review — 01-skeleton
 
-**Status:** awaiting approval
+**Status:** done (approved 2026-11-30 with lessons 1–3 and finding 7; PR: https://github.com/denysc4/event-tickets/pull/1)
 
 `/code-review high` on `main...feat/01-skeleton` (fresh context), then a check against
-`spec.md`. 9 findings: 2 fixed, 1 proposed (touches pipeline files), 2 moved to the backlog,
-4 rejected. `bin/et check` after the fixes: exit 0.
+`spec.md`. 9 findings: 3 fixed (one of them, #7, after approval), 2 moved to the backlog, 4 rejected.
+`bin/et check` after the fixes: exit 0.
 
 | # | Source | Severity | Finding | Resolution |
 |---|---|---|---|---|
@@ -14,7 +14,7 @@
 | 4 | code-review | nit | web-console never renders: requests come through Docker's gateway (`172.25.0.1`) | fixed in `851a079`. `config.web_console.allowed_ips` now covers Docker's pools, which is safe because `web` is published on `127.0.0.1` only. Checked: before the fix, the log had `Cannot render console from 172.25.0.1!`. After it, a dev 404 page has `id="console"` and the log has no such line |
 | 5 | code-review | nit | `brakeman --ensure-latest` turns every PR red when a new Brakeman ships | rejected: accepted at the first gate as security-gate non-determinism (critique round 1 #4) |
 | 6 | code-review | nit | Containers run as root, so files on the bind mount are root-owned on a Linux host | rejected: an accepted risk already recorded in the Approach ("File ownership", critique round 4 #6). The dev host is macOS |
-| 7 | code-review | nit | `bin/et help` and `CLAUDE.md` say `RAILS_ENV`/`CI` are forwarded, but `up`'s services ignore them | **proposed**: change the wording to "forwarded to one-off commands (not `up`)". `bin/et` and `CLAUDE.md` are pipeline files, so I'll apply it after your ok, with a paragraph in the `bin/et` lesson |
+| 7 | code-review | nit | `bin/et help` and `CLAUDE.md` say `RAILS_ENV`/`CI` are forwarded, but `up`'s services ignore them | fixed in `736a3ad` after approval: `bin/et help` and `CLAUDE.md` now say "to one-off commands (not to `up`'s services)", with a paragraph in the `bin/et` lesson. `skeleton.sh AC-2 AC-8`: 68 checks, 0 failed |
 | 8 | code-review | nit | `CI=false` turns the coverage gate on (`ENV["CI"]` is truthy for any non-empty value) | rejected: the docs promise "no coverage gate unless `CI` is set", and `CI=false` is set. `test.rb` keeps Rails' generated `ENV["CI"].present?`, and the two agree |
 | 9 | code-review | nit | Fresh state in `skeleton.sh` runs `git clone --branch HEAD` on a detached checkout, after `down -v` and `docker rmi` already ran | fixed in `777ba40`. The clone now runs first and checks out HEAD's commit. Checked: cloning from a detached `HEAD~2` worktree checks out `9f391b5`, and `bash -n` passes. The destructive AC-1/AC-3 run was not repeated, since its checks are unchanged |
 | — | self | — | Out-of-scope change: `.claude/skills/et-critique/SKILL.md` (`794f696`) | kept: a pipeline change committed with its lesson (`2026-11-29-recompute-critic-verdicts.md`), so it follows the rules. Named in the PR body |
@@ -36,6 +36,10 @@ Evidence: test plan revision 4 (`Status: green`). T9 fresh-state run of `skeleto
 Invariants: this step touches none of them (no seats, money, QR tokens or jobs).
 
 ## Lesson candidates
+
+All three approved and applied in `9345c9f` (`chore(pipeline)`): lesson 1 updates
+`2026-11-29-verify-tool-output-assumptions.md`, lessons 2 and 3 are
+`2026-11-30-reproduce-review-findings.md` and `2026-11-30-diff-scoped-re-critique.md`.
 
 1. **Tool assumptions reopened the spec twice.** Three times, the spec trusted a third-party
    tool's output or exit code from memory: SimpleCov paths, compose writing to stderr, and
@@ -65,8 +69,8 @@ Invariants: this step touches none of them (no seats, money, QR tokens or jobs).
 
 ## PR
 
-PR #1 already exists as a draft with an outdated body ("`/et-code` is paused"). On approval:
-update the title and body below and mark it ready (`gh pr ready 1`). Claude does not merge.
+https://github.com/denysc4/event-tickets/pull/1 — the draft PR's body was replaced with the one
+below and the PR was marked ready. Claude does not merge.
 
 **Title:** `feat: 01-skeleton — Rails 8.1 on Ruby 4.0, bin/et, CI in Docker`
 
@@ -84,6 +88,8 @@ update the title and body below and mark it ready (`gh pr ready 1`). Claude does
 >
 > **Verification:** `spec/smoke/skeleton.sh`, a host-side bash smoke suite, ran AC-1 and AC-3 from a fresh state (121 checks, 0 failed) and AC-2 and AC-4–AC-8 (129 checks, 0 failed). `bin/et check` passes, and the red proof ran on `chore/ci-red-proof`.
 >
-> **Review:** 9 findings from `/code-review`. Two were fixed: web-console behind Docker's port forward, and the fresh-state clone on a detached HEAD. Two went to the backlog (Action Cable origin and mailer port, for steps 4–5), and the rest are rejected with reasons in `review.md`.
+> **Review:** 9 findings from `/code-review`. Three were fixed: web-console behind Docker's port forward, the fresh-state clone on a detached HEAD, and the `RAILS_ENV`/`CI` forwarding wording. Two went to the backlog (Action Cable origin and mailer port, for steps 4–5), and the rest are rejected with reasons in `review.md`.
+>
+> **Pipeline:** three lessons from this review (`9345c9f`): `/et-spec` checks third-party tool claims, `/et-review` confirms findings by reproducing them, and `/et-critique` reviews a revised spec on its diff.
 >
 > 🤖 Generated with [Claude Code](https://claude.com/claude-code)
