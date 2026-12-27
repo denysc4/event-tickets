@@ -56,7 +56,7 @@ group :development, :test do
   gem "rubocop-rails-omakase", require: false
 
   # RSpec for Rails [https://github.com/rspec/rspec-rails]
-  gem "rspec-rails", "~> 8.0"
+  gem "rspec-rails", "~> 8.1"
 
   # Line coverage; the 90% gate is on under CI (spec/spec_helper.rb)
   gem "simplecov", "~> 1.3", require: false
